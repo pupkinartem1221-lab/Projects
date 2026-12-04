@@ -1,0 +1,213 @@
+# Агент-чат на GitHub Actions.
+# Один запуск работает ~5 ч 30 мин, затем сохраняет данные и передаёт эстафету
+# следующему запуску. Данные (чаты, память, файлы песочниц) хранятся
+# в зашифрованном виде в ветке agent-chat-data.
+#
+# Секреты (Settings → Secrets and variables → Actions → Secrets):
+#   MUNITO_API_KEY            — ключ Munito (только право inference)
+#   APP_PASSWORD              — пароль входа в чат (от 12 символов)
+#   BACKUP_KEY                — пароль шифрования бэкапов (длинный, случайный)
+#   CLOUDFLARE_TUNNEL_TOKEN   — необязательно: постоянный адрес через свой домен
+#   TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID — необязательно: присылать новую ссылку в Telegram
+# Переменные (там же → Variables):
+#   AGENT_CHAT_ENABLED = false — выключить цепочку перезапусков
+#   CHAT_PUBLIC_URL            — адрес при использовании CLOUDFLARE_TUNNEL_TOKEN
+
+name: Agent Chat
+
+on:
+  workflow_dispatch:
+    inputs:
+      minutes:
+        description: 'Сколько минут работать до передачи эстафеты (максимум 335)'
+        default: '330'
+  schedule:
+    # Страховка: если эстафета не сработала, запуск поднимется сам.
+    # Пока идёт текущий запуск, этот встаёт в очередь и стартует сразу после него.
+    - cron: '11,41 * * * *'
+
+concurrency:
+  group: agent-chat
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  serve:
+    if: ${{ vars.AGENT_CHAT_ENABLED != 'false' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    env:
+      DATA_DIR: ${{ github.workspace }}/../agent-chat-data
+      APP_DIR: ${{ github.workspace }}/agent-chat
+      PORT: '3000'
+      HOST: '127.0.0.1'
+      RUN_MODE: actions
+      # Cloudflare сам выставляет этот заголовок и не даёт клиенту его подменить.
+      TRUSTED_PROXY_HEADER: cf-connecting-ip
+      MUNITO_API_KEY: ${{ secrets.MUNITO_API_KEY }}
+      APP_PASSWORD: ${{ secrets.APP_PASSWORD }}
+      BACKUP_KEY: ${{ secrets.BACKUP_KEY }}
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      SANDBOX_MEMORY_MB: '4096'
+      SANDBOX_CPUS: '2'
+    steps:
+      - name: Проверка секретов
+        run: |
+          missing=""
+          [ -n "$MUNITO_API_KEY" ] || missing="$missing MUNITO_API_KEY"
+          [ -n "$APP_PASSWORD" ] || missing="$missing APP_PASSWORD"
+          [ -n "$BACKUP_KEY" ] || missing="$missing BACKUP_KEY"
+          if [ -n "$missing" ]; then
+            echo "::error::Не заданы секреты:$missing (Settings → Secrets and variables → Actions)"
+            exit 1
+          fi
+          if [ ${#APP_PASSWORD} -lt 12 ]; then echo "::error::APP_PASSWORD короче 12 символов"; exit 1; fi
+          if [ ${#BACKUP_KEY} -lt 16 ]; then echo "::error::BACKUP_KEY короче 16 символов"; exit 1; fi
+
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: agent-chat/package-lock.json
+
+      - name: Установка зависимостей
+        working-directory: agent-chat
+        run: npm ci --omit=dev --no-audit --no-fund
+
+      - name: Восстановление данных из бэкапа
+        run: |
+          bash "$APP_DIR/scripts/restore.sh"
+          # Только после успешного восстановления разрешаем записывать бэкапы,
+          # иначе сбой мог бы затереть хорошую копию пустыми данными.
+          touch /tmp/agent-chat.restored
+
+      - name: Кэш образа песочницы
+        id: img
+        uses: actions/cache@v4
+        with:
+          path: /tmp/sandbox-image.tar.zst
+          key: sandbox-image-${{ hashFiles('agent-chat/sandbox/Dockerfile') }}
+
+      - name: Образ песочницы
+        run: |
+          if [ -f /tmp/sandbox-image.tar.zst ]; then
+            zstd -dc /tmp/sandbox-image.tar.zst | docker load
+          else
+            docker build -t agent-chat-sandbox:latest "$APP_DIR/sandbox"
+            docker save agent-chat-sandbox:latest | zstd -T0 -3 -o /tmp/sandbox-image.tar.zst
+          fi
+
+      - name: Сетевая изоляция песочниц
+        run: sudo -E bash "$APP_DIR/scripts/harden-network.sh"
+
+      - name: Запуск чата
+        env:
+          MINUTES_INPUT: ${{ github.event.inputs.minutes }}
+        run: |
+          MINUTES="${MINUTES_INPUT:-330}"
+          case "$MINUTES" in (*[!0-9]*|'') MINUTES=330;; esac
+          [ "$MINUTES" -gt 335 ] && MINUTES=335
+          [ "$MINUTES" -lt 5 ] && MINUTES=5
+          SHUTDOWN_AT=$(( $(date +%s) + MINUTES * 60 ))
+          echo "SHUTDOWN_AT=$SHUTDOWN_AT" >> "$GITHUB_ENV"
+          cd "$APP_DIR"
+          # GITHUB_TOKEN и BACKUP_KEY приложению не нужны — не передаём их.
+          env -u GITHUB_TOKEN -u BACKUP_KEY SHUTDOWN_AT=$SHUTDOWN_AT \
+            nohup node --disable-warning=ExperimentalWarning server/index.js > /tmp/agent-chat.log 2>&1 &
+          echo $! > /tmp/agent-chat.pid
+          for i in $(seq 1 60); do
+            curl -fsS "http://127.0.0.1:$PORT/healthz" >/dev/null 2>&1 && break
+            sleep 1
+          done
+          curl -fsS "http://127.0.0.1:$PORT/healthz" || { cat /tmp/agent-chat.log; exit 1; }
+
+      - name: Туннель
+        env:
+          CLOUDFLARE_TUNNEL_TOKEN: ${{ secrets.CLOUDFLARE_TUNNEL_TOKEN }}
+          CHAT_PUBLIC_URL: ${{ vars.CHAT_PUBLIC_URL }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          curl -fsSL -o /tmp/cloudflared https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64
+          chmod +x /tmp/cloudflared
+          if [ -n "$CLOUDFLARE_TUNNEL_TOKEN" ]; then
+            TUNNEL_TOKEN="$CLOUDFLARE_TUNNEL_TOKEN" nohup /tmp/cloudflared tunnel --no-autoupdate run > /tmp/cloudflared.log 2>&1 &
+            URL="${CHAT_PUBLIC_URL:-(адрес, настроенный в Cloudflare)}"
+            sleep 5
+          else
+            nohup /tmp/cloudflared tunnel --no-autoupdate --url "http://127.0.0.1:$PORT" > /tmp/cloudflared.log 2>&1 &
+            URL=""
+            for i in $(seq 1 60); do
+              URL=$(grep -oE 'https://[a-z0-9-]+\.trycloudflare\.com' /tmp/cloudflared.log | head -1 || true)
+              [ -n "$URL" ] && break
+              sleep 1
+            done
+            [ -n "$URL" ] || { cat /tmp/cloudflared.log; echo "::error::Туннель не поднялся"; exit 1; }
+          fi
+          echo $! > /tmp/cloudflared.pid
+          UNTIL=$(date -u -d "@$SHUTDOWN_AT" '+%H:%M UTC')
+          {
+            echo "## 🟢 Агент-чат запущен"
+            echo ""
+            echo "**Адрес:** $URL"
+            echo ""
+            echo "Работает до $UNTIL, затем перезапустится сам (данные сохранятся)."
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "::notice title=Агент-чат::$URL"
+          if [ -n "$TELEGRAM_BOT_TOKEN" ] && [ -n "$TELEGRAM_CHAT_ID" ]; then
+            curl -fsS -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
+              --data-urlencode "chat_id=${TELEGRAM_CHAT_ID}" \
+              --data-urlencode "text=Агент-чат: $URL (до $UNTIL)" >/dev/null || echo "Telegram: не удалось отправить"
+          fi
+
+      - name: Работа (бэкап каждые 10 минут, эстафета в конце)
+        run: |
+          set +e
+          last_backup=$(date +%s)
+          dispatched=0
+          while [ "$(date +%s)" -lt "$((SHUTDOWN_AT - 60))" ]; do
+            sleep 30
+            now=$(date +%s)
+            # Сервер упал — поднимаем снова.
+            if ! kill -0 "$(cat /tmp/agent-chat.pid)" 2>/dev/null; then
+              echo "::warning::Сервер остановился, перезапускаю"; tail -50 /tmp/agent-chat.log
+              (cd "$APP_DIR" && env -u GITHUB_TOKEN -u BACKUP_KEY nohup node --disable-warning=ExperimentalWarning server/index.js >> /tmp/agent-chat.log 2>&1 & echo $! > /tmp/agent-chat.pid)
+            fi
+            if ! kill -0 "$(cat /tmp/cloudflared.pid)" 2>/dev/null; then
+              echo "::warning::Туннель упал. При временном адресе после перезапуска он сменится."
+            fi
+            if [ $((now - last_backup)) -ge 600 ]; then
+              bash "$APP_DIR/scripts/backup.sh" && last_backup=$now
+            fi
+            # За 8 минут до конца ставим следующий запуск в очередь.
+            if [ $dispatched -eq 0 ] && [ "$now" -ge "$((SHUTDOWN_AT - 480))" ]; then
+              curl -fsS -X POST -H "Authorization: Bearer $GITHUB_TOKEN" -H "Accept: application/vnd.github+json" \
+                "https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/workflows/agent-chat.yml/dispatches" \
+                -d "{\"ref\":\"${GITHUB_REF_NAME}\"}" && dispatched=1 && echo "Следующий запуск поставлен в очередь"
+            fi
+          done
+
+      - name: Остановка и финальный бэкап
+        if: always()
+        run: |
+          if [ -f /tmp/agent-chat.pid ]; then
+            kill -TERM "$(cat /tmp/agent-chat.pid)" 2>/dev/null || true
+            for i in $(seq 1 30); do kill -0 "$(cat /tmp/agent-chat.pid)" 2>/dev/null || break; sleep 1; done
+          fi
+          [ -f /tmp/cloudflared.pid ] && kill "$(cat /tmp/cloudflared.pid)" 2>/dev/null || true
+          if [ -f /tmp/agent-chat.restored ] && [ -d "$DATA_DIR" ] && [ -n "$BACKUP_KEY" ]; then
+            bash "$APP_DIR/scripts/backup.sh"
+          else
+            echo "Восстановление не прошло — бэкап не перезаписываю"
+          fi
+
+      - name: Журнал сервера
+        if: always()
+        run: tail -n 200 /tmp/agent-chat.log 2>/dev/null || true

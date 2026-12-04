@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <meta name="referrer" content="no-referrer">
+  <title>Агент-чат</title>
+  <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/styles.css">
+  <link rel="stylesheet" href="/vendor/hljs-light.css" id="hljs-light">
+  <link rel="stylesheet" href="/vendor/hljs-dark.css" id="hljs-dark" disabled>
+</head>
+<body>
+  <!-- Экран входа -->
+  <div id="login" class="login hidden">
+    <form id="login-form" class="login-card" autocomplete="on">
+      <div class="brand big"><span class="logo">◆</span> Агент-чат</div>
+      <p class="muted">Введите пароль, чтобы продолжить</p>
+      <input id="login-password" type="password" autocomplete="current-password" placeholder="Пароль" required>
+      <button type="submit" class="btn primary wide">Войти</button>
+      <div id="login-error" class="error-text"></div>
+    </form>
+  </div>
+
+  <div id="app" class="app hidden">
+    <!-- Боковая панель -->
+    <aside id="sidebar" class="sidebar">
+      <div class="sidebar-top">
+        <div class="brand"><span class="logo">◆</span> Агент-чат</div>
+        <button id="btn-close-sidebar" class="icon-btn only-mobile" title="Закрыть">✕</button>
+      </div>
+      <button id="btn-new" class="btn primary wide">＋ Новый чат</button>
+      <div class="search">
+        <input id="search" type="search" placeholder="Поиск по чатам  (Ctrl+K)">
+      </div>
+      <nav id="conv-list" class="conv-list"></nav>
+      <div class="sidebar-bottom">
+        <button id="btn-memory" class="side-link">🧠 Память</button>
+        <button id="btn-defaults" class="side-link">⚙️ Настройки по умолчанию</button>
+        <button id="btn-theme" class="side-link">🌓 Тема</button>
+        <button id="btn-logout" class="side-link">🚪 Выйти</button>
+      </div>
+    </aside>
+    <div id="sidebar-backdrop" class="backdrop"></div>
+
+    <!-- Основная область -->
+    <main class="main">
+      <div id="banner" class="banner hidden"></div>
+      <header class="topbar">
+        <button id="btn-open-sidebar" class="icon-btn only-mobile" title="Меню">☰</button>
+        <div id="chat-title" class="chat-title" title="Нажмите, чтобы переименовать">Новый чат</div>
+        <div class="topbar-controls">
+          <div class="segmented" id="mode-switch" role="radiogroup" aria-label="Режим">
+            <button data-mode="agent" role="radio">🛠 Агент</button>
+            <button data-mode="chat" role="radio">💬 Чат</button>
+          </div>
+          <select id="model-select" title="Модель"></select>
+          <button id="btn-chat-settings" class="icon-btn" title="Настройки чата">⚙️</button>
+          <button id="btn-export" class="icon-btn" title="Экспорт в Markdown">⤓</button>
+          <button id="btn-files" class="icon-btn" title="Файлы песочницы">📁</button>
+        </div>
+      </header>
+
+      <section id="messages" class="messages" aria-live="polite"></section>
+
+      <button id="btn-scroll-down" class="scroll-down hidden" title="Вниз">↓</button>
+
+      <footer class="composer-wrap">
+        <div id="attachments" class="attachments"></div>
+        <div id="composer" class="composer">
+          <button id="btn-attach" class="icon-btn" title="Прикрепить файлы или изображения">📎</button>
+          <input id="file-input" type="file" multiple hidden>
+          <textarea id="input" rows="1" placeholder="Напишите задачу… (Enter — отправить, Shift+Enter — новая строка)"></textarea>
+          <button id="btn-send" class="send-btn" title="Отправить">➤</button>
+          <button id="btn-stop" class="send-btn stop hidden" title="Остановить">■</button>
+        </div>
+        <div class="composer-hint" id="composer-hint"></div>
+      </footer>
+    </main>
+
+    <!-- Панель файлов -->
+    <aside id="files-panel" class="files-panel hidden">
+      <div class="files-head">
+        <strong>📁 Файлы</strong>
+        <div class="files-actions">
+          <button id="files-refresh" class="icon-btn" title="Обновить">⟳</button>
+          <button id="files-upload" class="icon-btn" title="Загрузить">⤒</button>
+          <button id="files-mkdir" class="icon-btn" title="Новая папка">＋</button>
+          <button id="files-archive" class="icon-btn" title="Скачать папку (.tar.gz)">⤓</button>
+          <button id="files-close" class="icon-btn" title="Закрыть">✕</button>
+        </div>
+      </div>
+      <div id="files-crumbs" class="crumbs"></div>
+      <div id="files-list" class="files-list"></div>
+      <input id="files-upload-input" type="file" multiple hidden>
+    </aside>
+  </div>
+
+  <!-- Модальное окно -->
+  <div id="modal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <div class="modal-head">
+        <strong id="modal-title"></strong>
+        <button id="modal-close" class="icon-btn" title="Закрыть">✕</button>
+      </div>
+      <div id="modal-body" class="modal-body"></div>
+      <div id="modal-foot" class="modal-foot"></div>
+    </div>
+  </div>
+
+  <div id="drop-overlay" class="drop-overlay hidden">Отпустите файлы, чтобы прикрепить</div>
+  <div id="toasts" class="toasts"></div>
+
+  <script src="/vendor/marked.js"></script>
+  <script src="/vendor/purify.js"></script>
+  <script src="/vendor/hljs.js"></script>
+  <script type="module" src="/static/app.js"></script>
+</body>
+</html>

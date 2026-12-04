@@ -1,0 +1,24 @@
+{
+  "name": "munito-agent-chat",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Многофункциональный чат с ИИ-агентом и Docker-песочницей на моделях Munito AI",
+  "type": "module",
+  "main": "server/index.js",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node server/index.js",
+    "build:sandbox": "docker build -t agent-chat-sandbox:latest sandbox",
+    "check": "node --check server/index.js && node --check server/agent.js && node --check server/sandbox.js && node --check server/munito.js && node --check server/store.js && node --check public/app.js"
+  },
+  "dependencies": {
+    "@highlightjs/cdn-assets": "^11.12.0",
+    "dockerode": "^5.0.1",
+    "dompurify": "^3.5.1",
+    "express": "^4.22.3",
+    "marked": "^18.4.0",
+    "tar-stream": "^3.3.0"
+  }
+}

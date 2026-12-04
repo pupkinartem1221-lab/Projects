@@ -1,0 +1,26 @@
+# Запуск на своём компьютере или VPS:
+#   cp .env.example .env   # и заполните
+#   docker build -t agent-chat-sandbox:latest sandbox
+#   docker compose up -d --build
+# Чат будет доступен на http://127.0.0.1:3000 (снаружи — через HTTPS-прокси, см. README).
+services:
+  chat:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      HOST: 0.0.0.0
+      PORT: "3000"
+      # Папка данных должна иметь ОДИНАКОВЫЙ путь внутри и снаружи контейнера:
+      # Docker-демон монтирует рабочие папки песочниц по пути хоста.
+      DATA_DIR: ${PWD}/data
+      HOST_WORKSPACES_DIR: ${PWD}/data/workspaces
+    volumes:
+      - ${PWD}/data:${PWD}/data
+      # Доступ к Docker нужен, чтобы создавать песочницы. Это даёт контейнеру
+      # чата права root на хосте — держите сервер обновлённым и пароль сложным.
+      - /var/run/docker.sock:/var/run/docker.sock
+    ports:
+      # Только localhost: наружу — через обратный прокси с HTTPS (Caddy/nginx)
+      # или туннель. Песочницы до этого порта не достают.
+      - "127.0.0.1:3000:3000"
