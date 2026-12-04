@@ -26,6 +26,10 @@ if [ -n "${GITHUB_TOKEN:-}" ] && [ -n "${GITHUB_REPOSITORY:-}" ]; then
   else
     echo "Deployments: не удалось создать"
   fi
+  # И как статус коммита: ссылка «Details» рядом с коммитом ведёт прямо в чат.
+  curl -fsS -X POST "${H[@]}" "$API/statuses/${GITHUB_SHA}" \
+    -d "{\"state\":\"success\",\"context\":\"agent-chat\",\"target_url\":\"$URL\",\"description\":\"Чат работает до $UNTIL\"}" >/dev/null \
+    || echo "Statuses: не удалось обновить"
 fi
 if [ -n "${TELEGRAM_BOT_TOKEN:-}" ] && [ -n "${TELEGRAM_CHAT_ID:-}" ]; then
   curl -fsS -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \

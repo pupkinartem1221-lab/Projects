@@ -35,6 +35,7 @@ permissions:
   contents: write
   actions: write
   deployments: write
+  statuses: write
 
 jobs:
   serve:
