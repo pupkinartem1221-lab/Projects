@@ -263,7 +263,12 @@ input[type="checkbox"] { accent-color: var(--accent-2); width: 16px; height: 16p
 .md blockquote { margin: 0 0 .85em; padding: 4px 16px; border-left: 3px solid var(--accent-line); color: var(--text-2); background: var(--accent-soft); border-radius: 0 10px 10px 0; }
 .md hr { border: 0; height: 1px; background: var(--border-2); margin: 1.5em 0; }
 .md table { border-collapse: separate; border-spacing: 0; margin: 0 0 1em; font-size: 14px; display: block; overflow-x: auto; max-width: 100%; border: 1px solid var(--border-2); border-radius: 12px; }
-.md th, .md td { padding: 8px 12px; border-bottom: 1px solid var(--border); text-align: left; }
+.md th, .md td { padding: 8px 12px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; }
+/* В ячейках слова не рвём по буквам: узкая таблица прокручивается вбок, а не сплющивается.
+   Длинный текст переносится по словам, длинные «слова» (пути, ссылки) — только если не влезают. */
+.md th, .md td { overflow-wrap: break-word; word-break: normal; min-width: 2.5em; max-width: 26em; }
+.md th { white-space: nowrap; }
+.md table { -webkit-overflow-scrolling: touch; scrollbar-width: thin; }
 .md tr:last-child td { border-bottom: 0; }
 .md th { background: var(--surface-2); font-weight: 600; }
 .md :not(pre) > code { background: var(--surface-2); border: 1px solid var(--border); padding: .1em .38em; border-radius: 6px; font-size: .86em; }
@@ -616,3 +621,26 @@ input[type="checkbox"] { accent-color: var(--accent-2); width: 16px; height: 16p
   .wsec { max-width: 420px; }
 }
 @media (max-width: 340px) { .mcards { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
+/* Телефон: вложенные карточки (инструмент → субагент) не отнимают ширину у содержимого. */
+@media (max-width: 560px) {
+  .tool-inner { padding: 2px 8px 10px; }
+  .agent-head { padding: 9px 10px; }
+  .agent-body { padding: 0 10px 10px; }
+  .md table { font-size: 13px; }
+  .md th, .md td { padding: 7px 9px; max-width: 18em; }
+}
+
+/* Телефон: строки таблицы — карточки «заголовок: значение», ничего не уходит за край. */
+@media (max-width: 560px) {
+  .md table.rtable { display: block; border: 0; border-radius: 0; overflow: visible; font-size: 14px; }
+  .md table.rtable thead { display: none; }
+  .md table.rtable tbody { display: flex; flex-direction: column; gap: 8px; }
+  .md table.rtable tr { display: block; border: 1px solid var(--border-2); border-radius: 14px; background: var(--surface); overflow: hidden; }
+  .md table.rtable td { display: grid; grid-template-columns: minmax(5.5em, 34%) minmax(0, 1fr); gap: 12px; max-width: none; min-width: 0; padding: 8px 12px; border-bottom: 1px solid var(--border); }
+  .md table.rtable td::before { content: attr(data-label); color: var(--muted); font-size: 12.5px; font-weight: 600; line-height: 1.5; overflow-wrap: break-word; }
+  .md table.rtable td[data-label=""] { display: block; }
+  .md table.rtable td[data-label=""]::before { content: none; }
+  .md table.rtable tr td:first-child { background: var(--surface-2); }
+  .md table.rtable tr td:last-child { border-bottom: 0; }
+}

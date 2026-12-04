@@ -113,6 +113,21 @@ function mdNodes(text, { highlight = true } = {}) {
     img.replaceWith(h('span', { class: 'blocked-img', title: url }, icon('i-image'), 'Внешнее изображение не загружено',
       safe ? h('a', { href: url, target: '_blank', rel: 'noopener noreferrer nofollow' }, 'открыть') : null));
   }
+  // Таблицы: каждой ячейке — подпись из заголовка, чтобы на телефоне строка стала карточкой.
+  for (const table of root.querySelectorAll('table')) {
+    const heads = [...table.querySelectorAll('thead th')].map((th) => th.textContent.trim());
+    if (!heads.length) continue;
+    table.classList.add('rtable');
+    for (const tr of table.querySelectorAll('tbody tr')) {
+      [...tr.children].forEach((td, i) => {
+        td.dataset.label = heads[i] || '';
+        const cell = document.createElement('div'); // содержимое — одним блоком (сетка не разбирает строку на части)
+        cell.className = 'cell';
+        cell.append(...td.childNodes);
+        td.append(cell);
+      });
+    }
+  }
   for (const pre of root.querySelectorAll('pre')) {
     const code = pre.querySelector('code');
     const lang = (code?.className.match(/language-([\w+#.-]+)/) || [])[1] || '';
