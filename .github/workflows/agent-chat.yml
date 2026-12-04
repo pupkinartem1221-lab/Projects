@@ -128,6 +128,7 @@ jobs:
           [ "$MINUTES" -gt 335 ] && MINUTES=335
           [ "$MINUTES" -lt 5 ] && MINUTES=5
           SHUTDOWN_AT=$(( $(date +%s) + MINUTES * 60 ))
+          export SHUTDOWN_AT
           echo "SHUTDOWN_AT=$SHUTDOWN_AT" >> "$GITHUB_ENV"
           cd "$APP_DIR"
           # GITHUB_TOKEN, BACKUP_KEY и токены Telegram приложению не нужны — не передаём их.
