@@ -9,7 +9,7 @@ import { listModels } from './munito.js';
 import * as sandbox from './sandbox.js';
 import { passwordMatches, loginBlockedFor, recordLoginFailure, recordLoginSuccess } from './security.js';
 import {
-  createConversation, buildUserContent, postMessage, regenerate, continueConversation, publicUrl,
+  createConversation, buildUserContent, postMessage, regenerate, continueConversation, publicUrl, defaults, saveDefaults,
 } from './actions.js';
 
 const T = config.telegram;
@@ -223,7 +223,7 @@ export function splitMd(md, limit = 3500) {
 // ====================== Живой ответ ======================
 const TOOL_LABEL = {
   bash: 'Терминал', read_file: 'Чтение', write_file: 'Запись', edit_file: 'Правка',
-  list_files: 'Файлы', memory_save: 'Память', memory_delete: 'Память',
+  list_files: 'Файлы', memory_save: 'Память', memory_delete: 'Память', spawn_agents: 'Субагенты',
 };
 function toolSummary(name, argsRaw) {
   let a = null;
@@ -231,6 +231,18 @@ function toolSummary(name, argsRaw) {
   const s = a ? (a.command || a.path || a.text || '') : '';
   const first = String(s).split('\n')[0];
   return first.length > 70 ? `${first.slice(0, 70)}…` : first;
+}
+
+const AGENT_MARK = { run: '◌', ok: '●', fail: '✕', stopped: '✕' };
+function agentLines(agents) {
+  return agents.map((a, i) => {
+    const bits = [];
+    if (a.status === 'run') bits.push(a.current ? `\`${String(a.current).slice(0, 60).replace(/`/g, "'")}\`` : 'работает');
+    else bits.push({ ok: 'готово', fail: 'ошибка', stopped: 'остановлен' }[a.status] || '');
+    if (a.steps) bits.push(`шагов ${a.steps}`);
+    if (a.status !== 'run' && a.durationMs) bits.push(`${Math.round(a.durationMs / 1000)} с`);
+    return `      ${AGENT_MARK[a.status] || '○'} ${i + 1}. ${String(a.name || '').replace(/[*_`]/g, '')} · ${bits.filter(Boolean).join(' · ')}`;
+  }).join('\n');
 }
 
 class LiveReply {
@@ -305,6 +317,11 @@ class LiveReply {
         this.phase = 'thinking';
         break;
       }
+      case 'subagents': {
+        const tool = this.items.find((it) => it.type === 'tool' && it.key === d.id);
+        if (tool) tool.agents = d.agents;
+        break;
+      }
       case 'files_changed': this.files = true; return;
       case 'error': this.items.push({ type: 'note', text: `Ошибка: ${d.message}` }); break;
       case 'notice': this.items.push({ type: 'note', text: d.text }); break;
@@ -325,7 +342,9 @@ class LiveReply {
         if (it.state === 'ok') tail = ` · ${(it.dur / 1000).toFixed(1)} с`;
         else if (it.state === 'fail') tail = it.exit != null ? ` · код ${it.exit}` : ' · ошибка';
         else if (it.state === 'run') tail = ' · выполняется';
-        parts.push(`${mark} **${TOOL_LABEL[it.name] || it.name || 'Инструмент'}**${sum ? ` \`${sum.replace(/`/g, "'")}\`` : ''}${tail}`);
+        let line = `${mark} **${TOOL_LABEL[it.name] || it.name || 'Инструмент'}**${sum ? ` \`${sum.replace(/`/g, "'")}\`` : ''}${tail}`;
+        if (it.name === 'spawn_agents' && Array.isArray(it.agents)) line += `\n${agentLines(it.agents)}`;
+        parts.push(line);
       } else if (it.type === 'note') parts.push(`_${it.text.replace(/_/g, ' ')}_`);
     }
     // Подряд идущие строки инструментов — без пустых строк между ними.
@@ -344,13 +363,17 @@ class LiveReply {
     this.timer = setTimeout(() => { this.timer = null; this.flush(); }, wait);
   }
 
-  keyboard() {
-    const pub = publicUrl();
-    const row1 = [{ text: 'Ответить заново', callback_data: 'regen' }, { text: 'Продолжить', callback_data: 'cont' }];
+  /** Кнопки под последней частью ответа: во время работы — «Остановить», после — действия. */
+  rows() {
+    if (!this.done) return [[{ text: 'Остановить', cb: `stop:${this.conv.id}` }]];
     const row2 = [];
-    if (this.conv.mode === 'agent') row2.push({ text: 'Файлы', callback_data: 'files' });
-    if (pub) row2.push({ text: 'Открыть в приложении', web_app: { url: `${pub}/c/${this.conv.id}` } });
-    return { inline_keyboard: row2.length ? [row1, row2] : [row1] };
+    if (this.conv.mode === 'agent') row2.push({ text: 'Файлы', cb: 'files' });
+    row2.push({ text: 'Меню', cb: 'v:home' });
+    return [
+      [{ text: 'Ответить заново', cb: 'regen' }, { text: 'Продолжить', cb: 'cont' }],
+      row2,
+      [{ text: 'Открыть в приложении', app: `/c/${this.conv.id}` }],
+    ];
   }
 
   async flush() {
@@ -367,11 +390,12 @@ class LiveReply {
         let html = mdToTg(pages[i]);
         if (isLast && status) html = `${html ? `${html}\n\n` : ''}<i>${esc(status)}</i>`;
         if (!html.trim()) html = this.done ? '<i>Пустой ответ</i>' : '<i>…</i>';
-        const markup = isLast && this.done ? this.keyboard() : undefined;
-        const key = html + (markup ? '|kb' : '');
+        const rows = isLast ? this.rows() : null;
+        const key = `${html}|${isLast ? (this.done ? 'done' : 'run') : ''}`;
         if (this.sent[i] === key) continue;
-        await this.put(i, html, markup);
+        await this.put(i, html, rows ? render(rows) : { inline_keyboard: [] });
         this.sent[i] = key;
+        if (rows && this.done) track(this.chatId, this.msgIds[i], rows);
       }
     } catch (e) {
       console.error('[telegram] ответ:', e.message);
@@ -424,60 +448,266 @@ function streamRun(chatId, conv, run, replyTo) {
   if (!sub || sub.run.id !== run.id) live.finish();
 }
 
-// ====================== Команды ======================
-const HELP = [
-  '<b>Агент</b>',
-  '',
-  'Напишите сообщение, чтобы начать. Можно присылать файлы и фото.',
-  '',
-  '/new — новый чат',
-  '/chats — список чатов',
-  '/mode — режим: агент или обычный чат',
-  '/model — выбрать модель',
-  '/files — файлы',
-  '/get <i>путь</i> — прислать файл',
-  '/stop — остановить ответ',
-  '/retry — ответить заново',
-  '/memory — долговременная память',
-  '/app — открыть приложение',
-  '/invite — пригласить пользователя (владелец)',
-  '/users — пользователи (владелец)',
-  '/logout — выйти',
-].join('\n');
-
-function appButton(convId) {
-  const pub = publicUrl();
-  if (!pub) return undefined;
-  return { inline_keyboard: [[{ text: 'Открыть приложение', web_app: { url: convId ? `${pub}/c/${convId}` : pub } }]] };
-}
+// ====================== Интерфейс бота ======================
+// Меню и разделы — одно сообщение с инлайн-кнопками, которое редактируется на месте.
+// Кнопки описываются как {text, cb} (callback), {text, app: '/путь'} (Mini App) или {text, url}.
 
 const send = (chatId, html, extra = {}) => call('sendMessage', {
   chat_id: chatId, text: html, parse_mode: 'HTML', link_preview_options: { is_disabled: true }, ...extra,
 });
 
-function netOf(c) { return sanitizeSettings(c.settings).network; }
+// ----- Кнопки приложения, переживающие смену адреса -----
+// Адрес сервера меняется при перезапуске. Кнопки web_app храним шаблоном (только путь)
+// и после смены адреса переписываем их в последних сообщениях, чтобы они не вели в никуда.
+const APP_MSGS = 'tg_app_msgs';
+const MAX_TRACKED = 150;
 
-async function showFiles(chatId, uid, dir = '/workspace', editId = null) {
-  const c = currentConv(uid, { create: false });
-  if (!c) return send(chatId, 'Сначала начните чат.');
-  if (c.mode !== 'agent') return send(chatId, 'Файлы есть только в режиме агента (/mode).');
-  let r;
-  try { r = await sandbox.listFiles(c.id, dir, { depth: 1, network: netOf(c) }); } catch (e) { return send(chatId, esc(e.message)); }
-  const items = r.items.sort((a, b) => (a.type === b.type ? a.name.localeCompare(b.name) : a.type === 'dir' ? -1 : 1)).slice(0, 40);
-  lists.set(uid, { ...(lists.get(uid) || {}), files: items, dir: r.dir || dir });
-  const rows = [];
-  if ((r.dir || dir) !== '/workspace') rows.push([{ text: '‹ Назад', callback_data: 'fup' }]);
-  items.forEach((f, i) => {
-    const label = f.type === 'dir' ? `${f.name}/` : `${f.name} · ${fmtSize(f.size)}`;
-    rows.push([{ text: label.slice(0, 60), callback_data: `f:${i}` }]);
-  });
-  const text = `<b>${esc(r.dir || dir)}</b>\n${items.length ? 'Нажмите на файл, чтобы получить его, или на папку, чтобы открыть.' : 'Папка пуста.'}`;
-  const markup = { inline_keyboard: rows };
-  if (editId) return call('editMessageText', { chat_id: chatId, message_id: editId, text, parse_mode: 'HTML', reply_markup: markup }).catch(() => {});
-  return send(chatId, text, { reply_markup: markup });
+function appUrl(p = '') {
+  const pub = publicUrl();
+  return /^https:\/\//.test(pub) ? `${pub}${p}` : ''; // Telegram открывает Mini App только по https
+}
+function render(rows) {
+  return {
+    inline_keyboard: rows.map((r) => r.map((b) => {
+      if (b.app !== undefined) { const u = appUrl(b.app); return u ? { text: b.text, web_app: { url: u } } : null; }
+      if (b.url) return { text: b.text, url: b.url };
+      return { text: b.text, callback_data: b.cb };
+    }).filter(Boolean)).filter((r) => r.length),
+  };
+}
+const hasApp = (rows) => rows.some((r) => r.some((b) => b.app !== undefined));
+function track(chatId, msgId, rows) {
+  if (!msgId) return;
+  let list = (store.get(APP_MSGS, []) || []).filter((x) => !(x.c === chatId && x.m === msgId));
+  if (hasApp(rows)) list.push({ c: chatId, m: msgId, r: rows });
+  if (list.length > MAX_TRACKED) list = list.slice(-MAX_TRACKED);
+  store.set(APP_MSGS, list);
+}
+async function refreshAppButtons() {
+  const list = store.get(APP_MSGS, []) || [];
+  const keep = [];
+  for (const x of list) {
+    try {
+      await call('editMessageReplyMarkup', { chat_id: x.c, message_id: x.m, reply_markup: render(x.r) }, { retries: 1 });
+      keep.push(x);
+    } catch (e) {
+      if (/not modified/i.test(e.message)) keep.push(x); // иначе сообщение удалено или недоступно
+    }
+    await sleep(60);
+  }
+  store.set(APP_MSGS, keep);
 }
 
+/** Показать раздел: отредактировать сообщение editId или отправить новое. */
+async function ui(chatId, html, rows, editId = null) {
+  const reply_markup = render(rows);
+  let msgId = editId;
+  if (editId) {
+    try {
+      await call('editMessageText', { chat_id: chatId, message_id: editId, text: html, parse_mode: 'HTML', link_preview_options: { is_disabled: true }, reply_markup });
+    } catch (e) {
+      if (!/not modified/i.test(e.message)) msgId = null;
+    }
+  }
+  if (!msgId) msgId = (await send(chatId, html, { reply_markup }))?.message_id;
+  track(chatId, msgId, rows);
+  return msgId;
+}
+
+function netOf(c) { return sanitizeSettings(c.settings).network; }
 const fmtSize = (n) => (n < 1024 ? `${n} Б` : n < 1048576 ? `${(n / 1024).toFixed(1)} КБ` : `${(n / 1048576).toFixed(1)} МБ`);
+const shortM = (m) => String(m || '').split('/').pop();
+const MODE_LABEL = { agent: 'Агент', chat: 'Чат' };
+const EFFORT_LABEL = { default: 'авто', none: 'выкл', minimal: 'минимум', low: 'низкая', medium: 'средняя', high: 'высокая', xhigh: 'очень высокая', max: 'максимум' };
+const EFFORT_CYCLE = ['default', 'low', 'medium', 'high'];
+const STEPS_CYCLE = [30, 60, 120, 200];
+const BACK = { text: '‹ Меню', cb: 'v:home' };
+
+const HELP = [
+  '<b>Как пользоваться</b>',
+  '',
+  'Пишите задачу обычным сообщением. Можно присылать фото и файлы: вложение без подписи ждёт следующего сообщения.',
+  '',
+  '/menu — меню',
+  '/new — новый чат',
+  '/chats — список чатов',
+  '/model — модель',
+  '/settings — настройки чата',
+  '/files — файлы чата',
+  '/get <i>путь</i> — прислать файл',
+  '/memory — долговременная память',
+  '/stop — остановить ответ',
+  '/retry — ответить заново',
+  '/app — открыть приложение',
+  '/invite, /users — приглашения и пользователи (владелец)',
+  '/logout — выйти',
+].join('\n');
+
+// ----- Разделы -----
+function viewHome(uid) {
+  const owner = userIdFor(uid);
+  const c = currentConv(uid, { create: false });
+  const d = defaults(owner);
+  const mode = c ? c.mode : d.mode;
+  const model = c ? c.model : d.model;
+  const s = c ? sanitizeSettings(c.settings) : d.settings;
+  const lines = [
+    '<b>Агент</b>',
+    '',
+    `Чат: <b>${c ? esc(c.title) : 'новый'}</b>`,
+    `Режим: ${MODE_LABEL[mode]} · модель <code>${esc(shortM(model))}</code>`,
+  ];
+  if (mode === 'agent') lines.push(`Интернет: ${s.network ? 'включён' : 'выключен'}`);
+  if (c && activeRun(c.id)) lines.push('', '<i>Сейчас выполняется задача.</i>');
+  lines.push('', 'Напишите сообщение, чтобы начать.');
+  const rows = [
+    [{ text: 'Новый чат', cb: 'new' }, { text: 'Чаты', cb: 'v:chats:0' }],
+    [{ text: `Режим: ${MODE_LABEL[mode]}`, cb: 'mode' }, { text: `Модель: ${shortM(model)}`.slice(0, 40), cb: 'v:model' }],
+    [{ text: 'Файлы', cb: 'fls' }, { text: 'Память', cb: 'v:mem' }, { text: 'Настройки', cb: 'v:set' }],
+  ];
+  if (c && activeRun(c.id)) rows.push([{ text: 'Остановить задачу', cb: 'stop' }]);
+  rows.push([{ text: 'Открыть приложение', app: c ? `/c/${c.id}` : '/' }]);
+  if (owner === OWNER) rows.push([{ text: 'Пользователи', cb: 'v:users' }, { text: 'Пригласить', cb: 'invite' }]);
+  return { html: lines.join('\n'), rows };
+}
+
+const PER_PAGE = 8;
+function viewChats(uid, page = 0) {
+  const list = conversations.list(userIdFor(uid));
+  if (!list.length) return { html: '<b>Чаты</b>\n\nЧатов пока нет. Просто напишите сообщение.', rows: [[{ text: 'Новый чат', cb: 'new' }], [BACK]] };
+  const pages = Math.max(1, Math.ceil(list.length / PER_PAGE));
+  const p = Math.min(Math.max(0, page), pages - 1);
+  const cur = userState(uid).conv;
+  const rows = list.slice(p * PER_PAGE, (p + 1) * PER_PAGE).map((c) => [{
+    text: `${c.id === cur ? '● ' : ''}${c.pinned ? '[*] ' : ''}${c.title}`.slice(0, 60), cb: `ch:${c.id}`,
+  }]);
+  if (pages > 1) {
+    rows.push([
+      { text: p > 0 ? '‹' : ' ', cb: p > 0 ? `v:chats:${p - 1}` : 'noop' },
+      { text: `${p + 1} / ${pages}`, cb: 'noop' },
+      { text: p < pages - 1 ? '›' : ' ', cb: p < pages - 1 ? `v:chats:${p + 1}` : 'noop' },
+    ]);
+  }
+  rows.push([{ text: 'Новый чат', cb: 'new' }, BACK]);
+  return { html: `<b>Чаты</b> · ${list.length}\n\nВыберите чат, чтобы продолжить его или управлять им.`, rows };
+}
+
+function lastAnswer(convId) {
+  const m = [...messages.list(convId)].reverse().find((x) => x.role === 'assistant' && typeof x.content === 'string' && x.content.trim());
+  return m ? m.content.trim() : '';
+}
+function viewChat(uid, id) {
+  const c = conversations.getOwned(id, userIdFor(uid));
+  if (!c) return null;
+  const cur = userState(uid).conv === c.id;
+  const ans = lastAnswer(c.id);
+  const when = new Date(c.updated_at).toLocaleString('ru-RU', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Moscow' });
+  const html = [
+    `<b>${esc(c.title)}</b>`,
+    `${MODE_LABEL[c.mode]} · <code>${esc(shortM(c.model))}</code> · ${esc(when)}`,
+    '',
+    ans ? `<blockquote expandable>${esc(ans.slice(0, 700))}${ans.length > 700 ? '…' : ''}</blockquote>` : '<i>Пока без ответов.</i>',
+  ].join('\n');
+  const rows = [
+    [cur ? { text: '● Текущий чат', cb: 'noop' } : { text: 'Продолжить этот чат', cb: `op:${c.id}` }],
+    [{ text: 'Переименовать', cb: `rn:${c.id}` }, { text: c.pinned ? 'Открепить' : 'Закрепить', cb: `pn:${c.id}` }, { text: 'Удалить', cb: `dl:${c.id}` }],
+    [{ text: 'Открыть в приложении', app: `/c/${c.id}` }],
+    [{ text: '‹ К списку', cb: 'v:chats:0' }, BACK],
+  ];
+  return { html, rows };
+}
+
+let modelCache = { at: 0, list: [] };
+async function chatModels() {
+  if (Date.now() - modelCache.at < 10 * 60 * 1000 && modelCache.list.length) return modelCache.list;
+  const list = (await listModels()).map((m) => m.id).filter((id) => !/embedding|harrier|ocr|decider/i.test(id)).slice(0, 40);
+  modelCache = { at: Date.now(), list };
+  return list;
+}
+async function viewModel(uid) {
+  const c = currentConv(uid);
+  const models = await chatModels();
+  lists.set(uid, { ...(lists.get(uid) || {}), models });
+  const rows = [];
+  for (let i = 0; i < models.length; i += 2) {
+    rows.push(models.slice(i, i + 2).map((m, j) => ({ text: `${m === c.model ? '● ' : ''}${shortM(m)}`.slice(0, 40), cb: `md:${i + j}` })));
+  }
+  rows.push([BACK]);
+  return { html: `<b>Модель</b>\n\nСейчас: <code>${esc(c.model)}</code>\nВыбор применяется к этому чату и к новым чатам.`, rows };
+}
+
+function viewSettings(uid) {
+  const c = currentConv(uid);
+  const s = sanitizeSettings(c.settings);
+  const rows = [];
+  if (c.mode === 'agent') {
+    rows.push([{ text: `Интернет: ${s.network ? 'включён' : 'выключен'}`, cb: 'st:net' }]);
+    rows.push([{ text: `Шагов агента: ${s.max_steps}`, cb: 'st:steps' }]);
+  }
+  rows.push([{ text: `Глубина рассуждений: ${EFFORT_LABEL[s.reasoning_effort] || s.reasoning_effort}`, cb: 'st:eff' }]);
+  rows.push([{ text: `Режим: ${MODE_LABEL[c.mode]}`, cb: 'st:mode' }]);
+  rows.push([BACK]);
+  return { html: `<b>Настройки</b>\nЧат «${esc(c.title)}»\n\nНажатие переключает значение. Настройки применяются к этому чату и к новым чатам.`, rows };
+}
+
+function viewMemory(uid) {
+  const list = memories.list(userIdFor(uid));
+  if (!list.length) return { html: '<b>Память</b>\n\nПамять пуста. Агент запоминает то, что вы просите запомнить.', rows: [[BACK]] };
+  const shown = list.slice(0, 30);
+  const html = `<b>Память</b> · ${list.length}\n\n${shown.map((m, i) => `${i + 1}. ${esc(m.text)}`).join('\n')}`.slice(0, 3800);
+  const rows = [];
+  for (let i = 0; i < shown.length; i += 5) {
+    rows.push(shown.slice(i, i + 5).map((m, j) => ({ text: `✕ ${i + j + 1}`, cb: `mx:${m.id}` })));
+  }
+  rows.push([{ text: 'Очистить всё', cb: 'mclr' }, BACK]);
+  return { html, rows };
+}
+
+function viewUsers(uid) {
+  if (!isOwnerTg(uid)) return null;
+  const names = store.get('tg_names', {}) || {};
+  const ids = [...memberTgIds()];
+  const fixed = new Set(T.allowed);
+  const rows = ids.map((id) => [{ text: `${names[id] || id}${fixed.has(id) ? ' (из настроек)' : ''} · отозвать`.slice(0, 60), cb: `rv:${id}` }]);
+  rows.push([{ text: 'Пригласить', cb: 'invite' }, BACK]);
+  return { html: `<b>Пользователи</b> · ${ids.length}\n\n${ids.length ? 'У каждого свои чаты, файлы и память. Нажмите, чтобы отозвать доступ.' : 'Других пользователей нет.'}`, rows };
+}
+
+async function show(chatId, uid, view, editId = null) {
+  const [name, arg] = view.split(':');
+  let v;
+  switch (name) {
+    case 'home': v = viewHome(uid); break;
+    case 'chats': v = viewChats(uid, Number(arg) || 0); break;
+    case 'model': v = await viewModel(uid); break;
+    case 'set': v = viewSettings(uid); break;
+    case 'mem': v = viewMemory(uid); break;
+    case 'users': v = viewUsers(uid); break;
+    default: v = null;
+  }
+  if (!v) return null;
+  return ui(chatId, v.html, v.rows, editId);
+}
+
+// ----- Файлы -----
+async function showFiles(chatId, uid, dir = '/workspace', editId = null) {
+  const c = currentConv(uid, { create: false });
+  if (!c) return ui(chatId, 'Сначала начните чат.', [[BACK]], editId);
+  if (c.mode !== 'agent') return ui(chatId, 'Файлы есть только в режиме агента.', [[{ text: 'Включить режим агента', cb: 'm:agent' }], [BACK]], editId);
+  let r;
+  try { r = await sandbox.listFiles(c.id, dir, { depth: 1, network: netOf(c) }); } catch (e) { return ui(chatId, esc(e.message), [[BACK]], editId); }
+  const items = r.items.sort((a, b) => (a.type === b.type ? a.name.localeCompare(b.name) : a.type === 'dir' ? -1 : 1)).slice(0, 40);
+  const cwd = r.dir || dir;
+  lists.set(uid, { ...(lists.get(uid) || {}), files: items, dir: cwd });
+  const rows = items.map((f, i) => [{ text: (f.type === 'dir' ? `${f.name}/` : `${f.name} · ${fmtSize(f.size)}`).slice(0, 60), cb: `f:${i}` }]);
+  const nav = [];
+  if (cwd !== '/workspace') nav.push({ text: '‹ Назад', cb: 'fup' });
+  nav.push({ text: 'Обновить', cb: 'frf' });
+  rows.push(nav);
+  rows.push([{ text: 'Открыть в приложении', app: `/c/${c.id}` }, BACK]);
+  const text = `<b>${esc(cwd)}</b>\n${items.length ? 'Файл — прислать, папка — открыть.' : 'Папка пуста.'}`;
+  return ui(chatId, text, rows, editId);
+}
 
 async function sendFile(chatId, uid, p) {
   const c = currentConv(uid, { create: false });
@@ -485,7 +715,7 @@ async function sendFile(chatId, uid, p) {
   call('sendChatAction', { chat_id: chatId, action: 'upload_document' }).catch(() => {});
   try {
     const r = await sandbox.readFileBytes(c.id, p, { maxBytes: 49 * 1024 * 1024, restrictToWorkspace: true, network: netOf(c) });
-    if (r.truncated) return send(chatId, 'Файл больше 49 МБ: Telegram не позволит его отправить. Скачайте его в приложении.', { reply_markup: appButton(c.id) });
+    if (r.truncated) return ui(chatId, 'Файл больше 49 МБ: Telegram не позволит его отправить. Скачайте его в приложении.', [[{ text: 'Открыть в приложении', app: `/c/${c.id}` }]]);
     const form = new FormData();
     form.append('chat_id', String(chatId));
     form.append('document', new Blob([r.data]), path.posix.basename(r.path) || 'file');
@@ -496,39 +726,20 @@ async function sendFile(chatId, uid, p) {
   }
 }
 
-async function chooseModel(chatId, uid) {
-  let models = [];
-  try { models = (await listModels()).map((m) => m.id).filter((id) => !/embedding|harrier|ocr|decider/i.test(id)); } catch (e) { return send(chatId, esc(e.message)); }
-  models = models.slice(0, 30);
-  lists.set(uid, { ...(lists.get(uid) || {}), models });
-  const c = currentConv(uid);
-  const rows = [];
-  for (let i = 0; i < models.length; i += 2) {
-    rows.push(models.slice(i, i + 2).map((m, j) => ({ text: `${m === c.model ? '● ' : ''}${m.split('/').pop()}`.slice(0, 40), callback_data: `md:${i + j}` })));
-  }
-  return send(chatId, `Модель этого чата: <code>${esc(c.model)}</code>`, { reply_markup: { inline_keyboard: rows } });
+// ----- Приглашение -----
+// Ссылку не показываем: кнопка открывает окно «Поделиться», где владелец выбирает, кому отправить.
+function sendInvite(chatId) {
+  const link = `https://t.me/${me.username}?start=${createInvite()}`;
+  const share = `https://t.me/share/url?url=${encodeURIComponent(link)}&text=${encodeURIComponent('Приглашение в ИИ-агента')}`;
+  return ui(chatId, '<b>Приглашение создано</b>\n\nОдноразовое, действует 7 дней. У приглашённого будут свои чаты, файлы и память, ваши данные ему недоступны.',
+    [[{ text: 'Отправить приглашение', url: share }], [BACK]]);
 }
 
-async function chooseChat(chatId, uid) {
-  const list = conversations.list(userIdFor(uid)).slice(0, 10);
-  if (!list.length) return send(chatId, 'Чатов пока нет. Просто напишите сообщение.');
-  const cur = userState(uid).conv;
-  const rows = list.map((c) => [{ text: `${c.id === cur ? '● ' : ''}${c.title}`.slice(0, 60), callback_data: `c:${c.id}` }]);
-  rows.push([{ text: 'Новый чат', callback_data: 'new' }]);
-  return send(chatId, '<b>Последние чаты</b>', { reply_markup: { inline_keyboard: rows } });
-}
-
-function modeKeyboard(c) {
-  return { inline_keyboard: [[
-    { text: `${c.mode === 'agent' ? '● ' : ''}Агент`, callback_data: 'm:agent' },
-    { text: `${c.mode === 'chat' ? '● ' : ''}Чат`, callback_data: 'm:chat' },
-  ]] };
-}
-
+// ----- Действия -----
 function startRunFor(chatId, uid, fn, replyTo) {
   const c = currentConv(uid);
   if (activeRun(c.id)) {
-    return send(chatId, 'Агент ещё отвечает в этом чате.', { reply_markup: { inline_keyboard: [[{ text: 'Остановить', callback_data: 'stop' }]] } });
+    return ui(chatId, 'Агент ещё отвечает в этом чате.', [[{ text: 'Остановить', cb: 'stop' }]]);
   }
   try {
     const run = fn(c);
@@ -537,6 +748,28 @@ function startRunFor(chatId, uid, fn, replyTo) {
     return send(chatId, esc(e.message));
   }
   return null;
+}
+
+function newChat(uid, mode) {
+  const c = createConversation(userIdFor(uid), { mode });
+  setUserState(uid, { conv: c.id });
+  pending.delete(uid);
+  inputs.delete(uid);
+  return c;
+}
+
+/** Изменить настройки текущего чата и запомнить их для новых чатов. */
+function patchChat(uid, patch) {
+  const owner = userIdFor(uid);
+  const c = currentConv(uid);
+  const upd = {};
+  if (patch.mode) upd.mode = patch.mode;
+  if (patch.model) upd.model = patch.model;
+  if (patch.settings) upd.settings = sanitizeSettings(patch.settings, sanitizeSettings(c.settings));
+  const nc = conversations.update(c.id, upd);
+  const d = defaults(owner);
+  saveDefaults(owner, { mode: nc.mode, model: nc.model, settings: upd.settings || d.settings });
+  return nc;
 }
 
 async function download(fileId, maxBytes) {
@@ -548,6 +781,8 @@ async function download(fileId, maxBytes) {
 }
 
 const TEXT_EXT = /\.(txt|md|csv|tsv|json|jsonl|xml|html?|css|js|mjs|ts|py|rb|go|rs|java|c|h|cpp|php|sh|ya?ml|toml|ini|sql|log)$/i;
+// Ожидание текстового ввода (переименование чата): uid -> {type, id, msgId}
+const inputs = new Map();
 
 async function onMessage(msg) {
   const chatId = msg.chat.id;
@@ -566,51 +801,62 @@ async function onMessage(msg) {
     if (!passwordMatches(arg)) { recordLoginFailure(fake); return send(chatId, 'Неверный пароль.'); }
     recordLoginSuccess(fake);
     linkOwner(uid);
-    return send(chatId, `Готово, доступ открыт.\n\n${HELP}`, { reply_markup: appButton() });
+    await send(chatId, 'Готово, доступ открыт.');
+    return show(chatId, uid, 'home');
   }
   if (!isAllowed(uid) && cmd === '/start' && /^[\w-]{10,40}$/.test(arg)) {
     if (!useInvite(arg)) return send(chatId, 'Приглашение недействительно или уже использовано.');
     addMember(uid, [msg.from.first_name, msg.from.last_name].filter(Boolean).join(' ') || msg.from.username);
-    return send(chatId, `Добро пожаловать!\n\n${HELP}`, { reply_markup: appButton() });
+    await send(chatId, 'Добро пожаловать! У вас своё пространство: чаты, файлы и память видите только вы.');
+    return show(chatId, uid, 'home');
   }
   if (!isAllowed(uid)) {
     return send(chatId, 'Это приватный бот. Доступ — по приглашению владельца.');
   }
 
+  // Ожидаемый ввод: новое название чата.
+  const want = inputs.get(uid);
+  if (want && text && !cmd) {
+    inputs.delete(uid);
+    if (want.type === 'rename') {
+      const c = conversations.getOwned(want.id, userIdFor(uid));
+      if (!c) return send(chatId, 'Чат не найден.');
+      conversations.update(c.id, { title: text.replace(/\s+/g, ' ').slice(0, 120) });
+      const v = viewChat(uid, c.id);
+      return ui(chatId, v.html, v.rows, want.msgId);
+    }
+  }
+  if (cmd) inputs.delete(uid);
+
   switch (cmd) {
-    case '/start': case '/help':
-      return send(chatId, HELP, { reply_markup: appButton(userState(uid).conv) });
-    case '/app':
-      return publicUrl() ? send(chatId, 'Приложение откроется прямо в Telegram.', { reply_markup: appButton(userState(uid).conv) }) : send(chatId, 'Публичный адрес ещё не готов.');
+    case '/start': case '/menu': return show(chatId, uid, 'home');
+    case '/help': await send(chatId, HELP); return show(chatId, uid, 'home');
+    case '/app': {
+      const c = currentConv(uid, { create: false });
+      return appUrl() ? ui(chatId, 'Приложение откроется прямо в Telegram.', [[{ text: 'Открыть приложение', app: c ? `/c/${c.id}` : '/' }]])
+        : send(chatId, 'Приложение ещё запускается, попробуйте через минуту.');
+    }
     case '/logout':
       revoke(uid);
       setUserState(uid, { conv: null });
       return send(chatId, 'Вы вышли. Чтобы вернуться, понадобится новое приглашение или пароль.');
     case '/invite': {
       if (!isOwnerTg(uid)) return send(chatId, 'Приглашать может только владелец.');
-      const link = `https://t.me/${me.username}?start=${createInvite()}`;
-      return send(chatId, `Одноразовое приглашение на 7 дней:\n${esc(link)}\n\nУ приглашённого будут свои чаты и память. Ваши данные ему недоступны.`);
+      return sendInvite(chatId);
     }
     case '/users': {
       if (!isOwnerTg(uid)) return send(chatId, 'Список пользователей доступен только владельцу.');
-      const names = store.get('tg_names', {}) || {};
-      const ids = [...memberTgIds()];
-      if (!ids.length) return send(chatId, 'Других пользователей нет. Пригласить: /invite');
-      const fixed = new Set(T.allowed);
-      return send(chatId, '<b>Пользователи</b>', { reply_markup: { inline_keyboard: ids.map((id) => [
-        { text: `${names[id] || id}${fixed.has(id) ? ' (из настроек)' : ''} · отозвать`.slice(0, 60), callback_data: `rv:${id}` },
-      ]) } });
+      return show(chatId, uid, 'users');
     }
     case '/new': {
       const mode = /чат|chat/i.test(arg) ? 'chat' : /агент|agent/i.test(arg) ? 'agent' : undefined;
-      const c = createConversation(userIdFor(uid), { mode });
-      setUserState(uid, { conv: c.id });
-      pending.delete(uid);
-      return send(chatId, `Новый чат · ${c.mode === 'agent' ? 'агент' : 'чат'} · <code>${esc(c.model)}</code>`, { reply_markup: modeKeyboard(c) });
+      newChat(uid, mode);
+      return show(chatId, uid, 'home');
     }
-    case '/chats': return chooseChat(chatId, uid);
-    case '/mode': { const c = currentConv(uid); return send(chatId, 'Режим этого чата:', { reply_markup: modeKeyboard(c) }); }
-    case '/model': return chooseModel(chatId, uid);
+    case '/chats': return show(chatId, uid, 'chats:0');
+    case '/mode': case '/settings': return show(chatId, uid, 'set');
+    case '/model': return show(chatId, uid, 'model');
+    case '/memory': return show(chatId, uid, 'mem');
     case '/files': return showFiles(chatId, uid, arg || '/workspace');
     case '/get':
       if (!arg) return send(chatId, 'Укажите путь: <code>/get /workspace/report.pdf</code>');
@@ -620,13 +866,9 @@ async function onMessage(msg) {
       return send(chatId, c && stopRun(c.id) ? 'Останавливаю…' : 'Сейчас ничего не выполняется.');
     }
     case '/retry': return startRunFor(chatId, uid, (c) => regenerate(c.id));
-    case '/memory': {
-      const list = memories.list(userIdFor(uid));
-      return send(chatId, list.length ? `<b>Память</b>\n${list.map((m) => `• ${esc(m.text)}`).join('\n')}`.slice(0, 4000) : 'Память пуста.');
-    }
     default: break;
   }
-  if (cmd) return send(chatId, 'Неизвестная команда. /help — список команд.');
+  if (cmd) return send(chatId, 'Неизвестная команда. Откройте /menu.');
 
   // ----- Обычное сообщение, фото, файл -----
   const c = currentConv(uid);
@@ -645,7 +887,7 @@ async function onMessage(msg) {
       } else if (TEXT_EXT.test(name) && buf.length <= 400 * 1024) {
         p.notes.push(`Файл ${name}:\n\`\`\`\n${buf.toString('utf8')}\n\`\`\``);
       } else {
-        return send(chatId, 'В режиме обычного чата можно присылать только текстовые файлы до 400 КБ. Переключитесь на агента: /mode');
+        return ui(chatId, 'В режиме обычного чата можно присылать только текстовые файлы до 400 КБ.', [[{ text: 'Включить режим агента', cb: 'm:agent' }]]);
       }
     } else if (msg.voice || msg.audio || msg.video || msg.sticker) {
       return send(chatId, 'Такие сообщения пока не поддерживаются. Пришлите текст, фото или файл.');
@@ -656,7 +898,8 @@ async function onMessage(msg) {
 
   if (!text) {
     pending.set(uid, p);
-    return send(chatId, 'Вложение добавлено. Напишите, что с ним сделать.');
+    const n = p.images.length + p.notes.length;
+    return ui(chatId, `Вложений: ${n}. Напишите, что с ними сделать.`, [[{ text: 'Убрать вложения', cb: 'pclr' }]]);
   }
   pending.delete(uid);
   const content = [text, ...p.notes].join('\n\n');
@@ -668,69 +911,164 @@ async function onMessage(msg) {
 async function onCallback(q) {
   const uid = q.from.id;
   const chatId = q.message?.chat.id;
+  const msgId = q.message?.message_id;
   const data = q.data || '';
-  const answer = (text) => call('answerCallbackQuery', { callback_query_id: q.id, text }).catch(() => {});
+  const answer = (text, alert = false) => call('answerCallbackQuery', { callback_query_id: q.id, text, show_alert: alert }).catch(() => {});
   if (!chatId || !isAllowed(uid)) return answer('Нет доступа');
-  const editMarkup = (markup) => call('editMessageReplyMarkup', { chat_id: chatId, message_id: q.message.message_id, reply_markup: markup }).catch(() => {});
+  const owner = userIdFor(uid);
+  const i = data.indexOf(':');
+  const act = i < 0 ? data : data.slice(0, i);
+  const arg = i < 0 ? '' : data.slice(i + 1);
+  const ownChat = (id) => conversations.getOwned(id, owner); // только свои чаты
 
-  if (data === 'regen') { answer(); return startRunFor(chatId, uid, (c) => regenerate(c.id)); }
-  if (data === 'cont') { answer(); return startRunFor(chatId, uid, (c) => continueConversation(c.id)); }
-  if (data === 'stop') { const c = currentConv(uid, { create: false }); answer(c && stopRun(c.id) ? 'Останавливаю' : 'Уже остановлено'); return null; }
-  if (data === 'new') { answer(); return onMessage({ ...q.message, from: q.from, text: '/new' }); }
-  if (data === 'files') { answer(); return showFiles(chatId, uid); }
-  if (data === 'fup') {
-    answer();
-    const dir = lists.get(uid)?.dir || '/workspace';
-    return showFiles(chatId, uid, path.posix.dirname(dir), q.message.message_id);
+  switch (act) {
+    case 'noop': return answer();
+    case 'v': answer(); return show(chatId, uid, arg, msgId);
+    case 'regen': answer(); return startRunFor(chatId, uid, (c) => regenerate(c.id));
+    case 'cont': answer(); return startRunFor(chatId, uid, (c) => continueConversation(c.id));
+    case 'stop': { // stop:<id> — конкретный чат (только свой), иначе текущий
+      const c = arg ? ownChat(arg) : currentConv(uid, { create: false });
+      return answer(c && stopRun(c.id) ? 'Останавливаю' : 'Уже остановлено');
+    }
+    case 'new': { const c = newChat(uid); answer(`Новый чат · ${MODE_LABEL[c.mode]}`); return show(chatId, uid, 'home', msgId); }
+    case 'mode': {
+      const c = currentConv(uid);
+      const nc = patchChat(uid, { mode: c.mode === 'agent' ? 'chat' : 'agent' });
+      answer(`Режим: ${MODE_LABEL[nc.mode]}`);
+      return show(chatId, uid, 'home', msgId);
+    }
+    case 'm': { // включить режим из подсказки
+      const nc = patchChat(uid, { mode: arg === 'chat' ? 'chat' : 'agent' });
+      answer(`Режим: ${MODE_LABEL[nc.mode]}`);
+      return show(chatId, uid, 'home', msgId);
+    }
+    case 'md': {
+      const m = lists.get(uid)?.models?.[Number(arg)];
+      if (!m) return answer('Список устарел, откройте его заново');
+      patchChat(uid, { model: m });
+      answer(`Модель: ${shortM(m)}`);
+      return show(chatId, uid, 'model', msgId);
+    }
+    case 'st': {
+      const c = currentConv(uid);
+      const s = sanitizeSettings(c.settings);
+      if (arg === 'net') patchChat(uid, { settings: { network: !s.network } });
+      else if (arg === 'eff') patchChat(uid, { settings: { reasoning_effort: EFFORT_CYCLE[(EFFORT_CYCLE.indexOf(s.reasoning_effort) + 1) % EFFORT_CYCLE.length] } });
+      else if (arg === 'steps') patchChat(uid, { settings: { max_steps: STEPS_CYCLE[(STEPS_CYCLE.indexOf(s.max_steps) + 1) % STEPS_CYCLE.length] } });
+      else if (arg === 'mode') patchChat(uid, { mode: c.mode === 'agent' ? 'chat' : 'agent' });
+      answer('Сохранено');
+      return show(chatId, uid, 'set', msgId);
+    }
+    case 'ch': {
+      const v = viewChat(uid, arg);
+      if (!v) return answer('Чат не найден');
+      answer();
+      return ui(chatId, v.html, v.rows, msgId);
+    }
+    case 'op': {
+      const c = ownChat(arg);
+      if (!c) return answer('Чат не найден');
+      setUserState(uid, { conv: c.id });
+      pending.delete(uid);
+      answer(`Продолжаем: ${c.title}`.slice(0, 190));
+      const v = viewChat(uid, c.id);
+      return ui(chatId, v.html, v.rows, msgId);
+    }
+    case 'pn': {
+      const c = ownChat(arg);
+      if (!c) return answer('Чат не найден');
+      conversations.update(c.id, { pinned: !c.pinned });
+      answer(c.pinned ? 'Откреплён' : 'Закреплён');
+      const v = viewChat(uid, c.id);
+      return ui(chatId, v.html, v.rows, msgId);
+    }
+    case 'rn': {
+      const c = ownChat(arg);
+      if (!c) return answer('Чат не найден');
+      inputs.set(uid, { type: 'rename', id: c.id, msgId });
+      answer();
+      return ui(chatId, `Отправьте новое название для «${esc(c.title)}».`, [[{ text: 'Отмена', cb: `ch:${c.id}` }]], msgId);
+    }
+    case 'dl': {
+      const c = ownChat(arg);
+      if (!c) return answer('Чат не найден');
+      answer();
+      return ui(chatId, `Удалить чат «${esc(c.title)}»?\n\nПереписка и файлы чата будут удалены без возможности восстановления.`,
+        [[{ text: 'Удалить', cb: `dly:${c.id}` }, { text: 'Отмена', cb: `ch:${c.id}` }]], msgId);
+    }
+    case 'dly': {
+      const c = ownChat(arg);
+      if (!c) return answer('Чат не найден');
+      stopRun(c.id);
+      conversations.delete(c.id);
+      sandbox.destroySandbox(c.id).catch(() => {});
+      if (userState(uid).conv === c.id) setUserState(uid, { conv: null });
+      answer('Чат удалён');
+      return show(chatId, uid, 'chats:0', msgId);
+    }
+    case 'files': answer(); return showFiles(chatId, uid); // из ответа — отдельным сообщением
+    case 'fls': answer(); return showFiles(chatId, uid, '/workspace', msgId); // из меню — на месте
+    case 'frf': answer(); return showFiles(chatId, uid, lists.get(uid)?.dir || '/workspace', msgId);
+    case 'fup': answer(); return showFiles(chatId, uid, path.posix.dirname(lists.get(uid)?.dir || '/workspace'), msgId);
+    case 'f': {
+      const f = lists.get(uid)?.files?.[Number(arg)];
+      if (!f) return answer('Список устарел, откройте файлы заново');
+      answer();
+      return f.type === 'dir' ? showFiles(chatId, uid, f.path, msgId) : sendFile(chatId, uid, f.path);
+    }
+    case 'mx': {
+      const ok = memories.delete(owner, Number(arg));
+      answer(ok ? 'Удалено' : 'Уже удалено');
+      return show(chatId, uid, 'mem', msgId);
+    }
+    case 'mclr': answer(); return ui(chatId, 'Очистить всю долговременную память?', [[{ text: 'Очистить', cb: 'mclry' }, { text: 'Отмена', cb: 'v:mem' }]], msgId);
+    case 'mclry': {
+      for (const m of memories.list(owner)) memories.delete(owner, m.id);
+      answer('Память очищена');
+      return show(chatId, uid, 'mem', msgId);
+    }
+    case 'pclr': pending.delete(uid); answer('Вложения убраны'); return call('deleteMessage', { chat_id: chatId, message_id: msgId }).catch(() => {});
+    case 'invite': {
+      if (!isOwnerTg(uid)) return answer('Нет доступа');
+      answer();
+      return sendInvite(chatId);
+    }
+    case 'rv': {
+      if (!isOwnerTg(uid)) return answer('Нет доступа');
+      if (T.allowed.includes(arg)) return answer('Этот пользователь задан в TELEGRAM_ALLOWED_USERS — уберите его оттуда', true);
+      revoke(arg);
+      answer('Доступ отозван');
+      return show(chatId, uid, 'users', msgId);
+    }
+    default: return answer();
   }
-  if (data.startsWith('f:')) {
-    const f = lists.get(uid)?.files?.[Number(data.slice(2))];
-    if (!f) return answer('Список устарел, откройте /files заново');
-    answer();
-    return f.type === 'dir' ? showFiles(chatId, uid, f.path, q.message.message_id) : sendFile(chatId, uid, f.path);
-  }
-  if (data.startsWith('rv:')) {
-    if (!isOwnerTg(uid)) return answer('Нет доступа');
-    const id = data.slice(3);
-    if (T.allowed.includes(id)) return answer('Этот пользователь задан в TELEGRAM_ALLOWED_USERS — уберите его оттуда');
-    revoke(id);
-    return answer('Доступ отозван');
-  }
-  if (data.startsWith('c:')) {
-    const c = conversations.getOwned(data.slice(2), userIdFor(uid));
-    if (!c) return answer('Чат не найден');
-    setUserState(uid, { conv: c.id });
-    answer(`Открыт: ${c.title}`.slice(0, 190));
-    const last = [...messages.list(c.id)].reverse().find((m) => m.role === 'assistant' && typeof m.content === 'string' && m.content.trim());
-    return send(chatId, `<b>${esc(c.title)}</b>\n${last ? esc(last.content.slice(0, 600)) + (last.content.length > 600 ? '…' : '') : 'Пока без ответов.'}`, { reply_markup: appButton(c.id) });
-  }
-  if (data.startsWith('m:')) {
-    const mode = data.slice(2) === 'chat' ? 'chat' : 'agent';
-    const c = conversations.update(currentConv(uid).id, { mode });
-    answer(mode === 'agent' ? 'Режим: агент' : 'Режим: чат');
-    return editMarkup(modeKeyboard(c));
-  }
-  if (data.startsWith('md:')) {
-    const m = lists.get(uid)?.models?.[Number(data.slice(3))];
-    if (!m) return answer('Список устарел, откройте /model заново');
-    conversations.update(currentConv(uid).id, { model: m });
-    answer(`Модель: ${m}`.slice(0, 190));
-    return call('editMessageText', { chat_id: chatId, message_id: q.message.message_id, text: `Модель этого чата: <code>${esc(m)}</code>`, parse_mode: 'HTML' }).catch(() => {});
-  }
-  return answer();
 }
 
 // ====================== Запуск ======================
 async function syncMenu() {
-  const url = publicUrl();
+  const url = appUrl();
   if (url === menuUrl) return;
   try {
     await call('setChatMenuButton', {
       menu_button: url ? { type: 'web_app', text: 'Приложение', web_app: { url } } : { type: 'commands' },
     });
     menuUrl = url;
-    if (url) console.log(`[telegram] кнопка Mini App → ${url}`);
+    if (url) console.log('[telegram] кнопка приложения обновлена');
+    // Адрес сменился с прошлого запуска — переписываем кнопки приложения в старых сообщениях.
+    if (url && store.get('tg_last_url', '') !== url) {
+      store.set('tg_last_url', url);
+      refreshAppButtons().catch((e) => console.error('[telegram] кнопки:', e.message));
+    }
   } catch (e) { console.error('[telegram] меню:', e.message); }
+}
+
+/** Отправить файл пользователю в чат с ботом (скачивание из Mini App). */
+export async function sendDocumentTo(tgId, buf, name, caption = '') {
+  const form = new FormData();
+  form.append('chat_id', String(tgId));
+  form.append('document', new Blob([buf]), name || 'file');
+  if (caption) form.append('caption', String(caption).slice(0, 1000));
+  return call('sendDocument', {}, { form });
 }
 
 export async function start() {
@@ -741,8 +1079,8 @@ export async function start() {
   await call('deleteWebhook', { drop_pending_updates: false }).catch(() => {});
   await call('setMyCommands', {
     commands: [
-      ['new', 'Новый чат'], ['chats', 'Список чатов'], ['mode', 'Агент или обычный чат'], ['model', 'Выбрать модель'],
-      ['files', 'Файлы'], ['stop', 'Остановить ответ'], ['retry', 'Ответить заново'], ['memory', 'Память'],
+      ['menu', 'Меню'], ['new', 'Новый чат'], ['chats', 'Чаты'], ['model', 'Модель'], ['settings', 'Настройки'],
+      ['files', 'Файлы'], ['memory', 'Память'], ['stop', 'Остановить ответ'], ['retry', 'Ответить заново'],
       ['app', 'Открыть приложение'], ['help', 'Помощь'],
     ].map(([command, description]) => ({ command, description })),
   }).catch(() => {});

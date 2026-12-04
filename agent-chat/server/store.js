@@ -218,6 +218,12 @@ export const sessions = {
     const r = db.prepare('SELECT expires_at, user_id FROM sessions WHERE token_hash = ?').get(hashToken(token));
     return r && r.expires_at > now() ? r.user_id : null;
   },
+  /** Откуда создана сессия (например telegram:<id>) — для действующей сессии. */
+  agentOf(token) {
+    if (typeof token !== 'string' || token.length < 20 || token.length > 100) return null;
+    const r = db.prepare('SELECT expires_at, user_agent FROM sessions WHERE token_hash = ?').get(hashToken(token));
+    return r && r.expires_at > now() ? r.user_agent : null;
+  },
   delete: (token) => db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(hashToken(String(token))),
   deleteForUser: (userId) => db.prepare('DELETE FROM sessions WHERE user_id = ?').run(String(userId)),
   purgeExpired: () => db.prepare('DELETE FROM sessions WHERE expires_at < ?').run(now()),

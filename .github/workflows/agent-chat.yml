@@ -53,6 +53,9 @@ jobs:
       PORT: '3000'
       HOST: '127.0.0.1'
       RUN_MODE: actions
+      # Посетители приходят через туннель с 127.0.0.1. Настоящий IP берём из заголовка
+      # Cloudflare: иначе пять чужих неверных паролей блокировали бы вход всем.
+      TRUSTED_PROXY_HEADER: cf-connecting-ip
       MUNITO_API_KEY: ${{ secrets.MUNITO_API_KEY }}
       APP_PASSWORD: ${{ secrets.APP_PASSWORD }}
       BACKUP_KEY: ${{ secrets.BACKUP_KEY }}

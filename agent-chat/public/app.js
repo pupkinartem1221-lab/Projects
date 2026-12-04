@@ -161,8 +161,21 @@ function cachedMarkdown(key, text) {
 }
 
 // ====================== Telegram Mini App ======================
-let token = sessionStorage.getItem('ac_token') || '';
 const inTelegram = /tgWebAppData=/.test(location.hash) || sessionStorage.getItem('ac_tg') === '1';
+// В браузере токен живёт в localStorage (нужен для перехода на новый адрес сервера),
+// в Mini App — только до закрытия окна.
+const tokenStore = inTelegram ? sessionStorage : localStorage;
+// Переход со старого адреса: токен приезжает во фрагменте ссылки, сразу убираем его из адреса.
+(() => {
+  const m = /(?:^#|&)ac_handoff=([A-Za-z0-9_-]{20,100})/.exec(location.hash);
+  if (m) {
+    tokenStore.setItem('ac_token', m[1]);
+    const rest = location.hash.replace(/(^#|&)ac_handoff=[^&]*/, '$1').replace(/^#&/, '#').replace(/&$/, '');
+    history.replaceState(null, '', location.pathname + location.search + (rest === '#' ? '' : rest));
+  }
+  if (/tgWebAppData=/.test(location.hash)) sessionStorage.setItem('ac_tghash', location.hash);
+})();
+let token = tokenStore.getItem('ac_token') || '';
 
 function loadScript(src) {
   return new Promise((resolve, reject) => {
@@ -200,7 +213,7 @@ async function initTelegram() {
         body: JSON.stringify({ initData: app.initData }),
       });
       const d = await r.json().catch(() => ({}));
-      if (r.ok && d.token) { token = d.token; sessionStorage.setItem('ac_token', token); } else {
+      if (r.ok && d.token) { token = d.token; tokenStore.setItem('ac_token', token); } else {
         $('#login-tg').classList.remove('hidden');
         $('#login-tg').textContent = d.error || 'Не удалось войти через Telegram.';
       }
@@ -246,7 +259,7 @@ async function api(path, { method = 'GET', body, raw, signal } = {}) {
   }
   const data = await res.json().catch(() => ({}));
   if (res.status === 401 && path !== '/login') {
-    if (token) { token = ''; sessionStorage.removeItem('ac_token'); }
+    if (token) { token = ''; tokenStore.removeItem('ac_token'); }
     showLogin();
     throw new Error(data.error || 'Требуется вход');
   }
@@ -322,12 +335,12 @@ $('#login-form').onsubmit = async (e) => {
   try {
     const r = await fetch('/api/login', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'agent-chat', ...(inTelegram ? { 'X-Token-Mode': '1' } : {}) },
+      headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'agent-chat', 'X-Token-Mode': '1' },
       body: JSON.stringify({ password: $('#login-password').value }),
     });
     const d = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(d.error || `Ошибка ${r.status}`);
-    if (d.token) { token = d.token; sessionStorage.setItem('ac_token', token); }
+    if (d.token) { token = d.token; tokenStore.setItem('ac_token', token); }
     $('#login-password').value = '';
     $('#login').classList.add('hidden');
     await boot();
@@ -341,7 +354,7 @@ $('#btn-logout').onclick = async () => {
   if (choice === null) return;
   await api(choice ? '/logout-all' : '/logout', { method: 'POST', body: {} }).catch(() => {});
   token = '';
-  sessionStorage.removeItem('ac_token');
+  tokenStore.removeItem('ac_token');
   location.href = '/';
 };
 
@@ -396,24 +409,40 @@ function setBanner(text, kind = '') {
   b.replaceChildren(icon(kind === 'error' ? 'i-wifi-off' : 'i-clock'), h('span', { text }));
   b.className = `banner ${kind}`;
 }
+let relocTimer = null;
+async function connectionBack() {
+  if (!connectionLost) return;
+  clearInterval(healthTimer);
+  clearTimeout(relocTimer);
+  window.ACRelocate?.stop();
+  connectionLost = false;
+  setBanner('');
+  toast('Связь восстановлена');
+  await boot(true);
+}
 function onConnectionLost() {
   if (connectionLost) return;
   connectionLost = true;
-  setBanner('Связь с сервером потеряна — возможно, идёт плановый перезапуск. Переподключаюсь…', 'error');
+  setBanner('Связь с сервером потеряна. Переподключаюсь…', 'error');
   clearInterval(healthTimer);
   healthTimer = setInterval(async () => {
     try {
       const r = await fetch('/healthz', { cache: 'no-store' });
-      if (r.ok) {
-        clearInterval(healthTimer);
-        connectionLost = false;
-        setBanner('');
-        toast('Связь восстановлена');
-        await boot(true);
-      }
+      if (r.ok) await connectionBack();
     } catch { /* ждём */ }
   }, 4000);
+  // Если сервер не вернулся быстро — значит, перезапуск: ищем новый адрес.
+  clearTimeout(relocTimer);
+  relocTimer = setTimeout(() => window.ACRelocate?.watch({ onBack: connectionBack, telegram: inTelegram }), 8000);
 }
+// Тихая проверка связи: если сервер исчез, пока страница просто открыта, узнаем об этом сразу.
+setInterval(async () => {
+  if (connectionLost || document.hidden || !state.me?.authenticated) return;
+  try {
+    const r = await fetch('/healthz', { cache: 'no-store' });
+    if (!r.ok) onConnectionLost();
+  } catch { onConnectionLost(); }
+}, 20000);
 setInterval(() => {
   const at = state.me?.shutdownAt;
   if (!at || connectionLost) return;
@@ -539,6 +568,8 @@ async function loadModels() {
   try {
     const d = await api('/models');
     state.models = d.models.filter((m) => !NON_CHAT.test(m.id));
+    if (d.default) state.defaultModel = d.default;
+    fillModelCards(document.querySelector('.welcome .mcards'));
   } catch (e) {
     toast(e.message, 'error');
   }
@@ -628,6 +659,7 @@ const TOOL_META = {
   list_files: { icon: 'i-folder', label: 'Список файлов' },
   memory_save: { icon: 'i-memory', label: 'Запомнить' },
   memory_delete: { icon: 'i-memory', label: 'Забыть' },
+  spawn_agents: { icon: 'i-agents', label: 'Субагенты' },
 };
 const openTools = new Set();
 
@@ -636,6 +668,59 @@ function safeArgs(raw) {
 }
 function extOf(p) { return (String(p || '').match(/\.([\w]+)$/) || [])[1] || ''; }
 const LANG_BY_EXT = { py: 'python', js: 'javascript', mjs: 'javascript', ts: 'typescript', sh: 'bash', json: 'json', html: 'xml', xml: 'xml', css: 'css', md: 'markdown', yml: 'yaml', yaml: 'yaml', sql: 'sql', go: 'go', rs: 'rust', java: 'java', c: 'c', cpp: 'cpp', rb: 'ruby', php: 'php' };
+
+/** Панель субагентов внутри карточки spawn_agents: строки обновляются на месте. */
+const SUB_STATUS = { run: 'работает', ok: 'готово', fail: 'ошибка', stopped: 'остановлен' };
+class AgentsView {
+  constructor(key) {
+    this.key = key;
+    this.el = h('div', { class: 'agents' });
+    this.rows = [];
+  }
+
+  update(agents, specs) {
+    const list = agents || (specs || []).map((a) => ({ name: a.name, task: a.task, status: 'wait', steps: 0, current: '', log: [], report: '' }));
+    list.forEach((a, i) => {
+      let r = this.rows[i];
+      if (!r) {
+        r = { el: h('div', { class: 'agent' }) };
+        r.dot = h('span', { class: 'agent-dot' });
+        r.name = h('span', { class: 'agent-name' });
+        r.meta = h('span', { class: 'agent-meta' });
+        r.now = h('div', { class: 'agent-now' });
+        r.body = h('div', { class: 'agent-body' });
+        r.task = h('div', { class: 'agent-task' });
+        r.log = h('div', { class: 'agent-log' });
+        r.report = h('div', { class: 'agent-report' });
+        r.body.append(h('div', { class: 'label', text: 'Задача' }), r.task, r.log, r.report);
+        const head = h('div', { class: 'agent-head', onclick: () => r.el.classList.toggle('open') },
+          r.dot, h('span', { class: 'agent-index', text: String(i + 1) }), r.name, r.meta, icon('i-chevron-right', 'agent-chev'));
+        r.el.append(head, r.now, r.body);
+        this.el.append(r.el);
+        this.rows[i] = r;
+      }
+      const st = a.status || 'wait';
+      r.el.dataset.status = st;
+      r.name.textContent = a.name || `Агент ${i + 1}`;
+      const dur = a.durationMs ? fmtSec(a.durationMs) : '';
+      r.meta.textContent = [st === 'wait' ? 'в очереди' : SUB_STATUS[st] || '', a.steps ? `шагов: ${a.steps}` : '', dur].filter(Boolean).join(' · ');
+      r.now.textContent = st === 'run' ? (a.current || '') : '';
+      r.now.classList.toggle('hidden', st !== 'run' || !a.current);
+      if (r.task.textContent !== (a.task || '')) r.task.textContent = a.task || '';
+      const logKey = (a.log || []).map((l) => `${l.tool}${l.ok}`).join('|');
+      if (r.logKey !== logKey) {
+        r.logKey = logKey;
+        r.log.replaceChildren(...(a.log || []).map((l) => h('div', { class: `agent-step ${l.ok === false ? 'fail' : l.ok ? 'ok' : 'run'}` },
+          icon((TOOL_META[l.tool] || {}).icon || 'i-cpu'), h('span', { class: 'agent-step-text', text: l.sum || (TOOL_META[l.tool] || {}).label || l.tool }))));
+      }
+      if (r.reportText !== a.report) {
+        r.reportText = a.report;
+        r.report.replaceChildren(...(a.report ? [h('div', { class: 'label', text: 'Отчёт' }), cachedMarkdown(`ag:${this.key}:${i}`, a.report)] : []));
+      }
+    });
+    return this;
+  }
+}
 
 /** Карточка вызова инструмента. Обновляется на месте, не теряя раскрытие и прокрутку. */
 class ToolCard {
@@ -672,7 +757,10 @@ class ToolCard {
     this.nameEl.textContent = meta.label;
     const raw = call.function?.arguments || '';
     const args = safeArgs(raw);
-    const sum = args ? (args.command || args.path || args.text || (args.id != null ? `#${args.id}` : '')) : raw.slice(-120);
+    const isAgents = name === 'spawn_agents';
+    const specs = isAgents && args && Array.isArray(args.agents) ? args.agents : null;
+    let sum = args ? (args.command || args.path || args.text || (args.id != null ? `#${args.id}` : '')) : raw.slice(-120);
+    if (isAgents) sum = specs ? specs.map((a) => a?.name).filter(Boolean).join(', ') : '';
     this.sumEl.textContent = String(sum).split('\n')[0];
 
     const running = !!live && !result;
@@ -692,7 +780,18 @@ class ToolCard {
       this.el.classList.toggle('running', running);
       this.el.classList.toggle('failed', st === 'fail');
       // Терминал раскрываем, пока он работает; потом возвращаем, как было.
-      if (!this.userToggled) this.el.classList.toggle('open', openTools.has(this.key) || (st === 'run' && name === 'bash'));
+      if (!this.userToggled) this.el.classList.toggle('open', openTools.has(this.key) || (st === 'run' && (name === 'bash' || isAgents)) || (isAgents && !!result));
+    }
+
+    if (isAgents) {
+      if (!this.agents) { this.agents = new AgentsView(this.key); this.inner.prepend(this.agents.el); }
+      this.agents.update(result?.meta?.agents || live?.agents || null, specs);
+      // Отчёты показаны в панели агентов; сырой текст результата — только при ошибке вызова.
+      if (!result || result.meta?.agents) {
+        this.outLabel.classList.add('hidden');
+        this.outPre.classList.add('hidden');
+        return this;
+      }
     }
 
     if (raw !== this.argsRaw) {
@@ -1061,6 +1160,66 @@ function stickToBottom() {
 }
 
 // ====================== Приветствие ======================
+// ----- Карточки моделей на стартовом экране -----
+const VENDORS = {
+  qwen: 'Qwen', 'zai-org': 'Z.ai', 'aleph-alpha': 'Aleph Alpha', 'deepseek-ai': 'DeepSeek', google: 'Google',
+  thinkingmachines: 'Thinking Machines', 'perplexity-ai': 'Perplexity', munito: 'Munito', microsoft: 'Microsoft',
+  meta: 'Meta', 'meta-llama': 'Meta', mistralai: 'Mistral', openai: 'OpenAI', anthropic: 'Anthropic', moonshotai: 'Moonshot',
+};
+function vendorOf(id) {
+  const v = id.includes('/') ? id.split('/')[0] : '';
+  return VENDORS[v] || (v ? v.replace(/[-_]+/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()) : 'Модель');
+}
+function monogram(name) {
+  const words = name.split(/\s+/).filter(Boolean);
+  return (words.length > 1 ? words[0][0] + words[1][0] : name[0]).toUpperCase();
+}
+function hueOf(str) {
+  let x = 0;
+  for (const ch of str) x = (x * 31 + ch.charCodeAt(0)) % 360;
+  return x;
+}
+const TOKENS = { glm: 'GLM', deepseek: 'DeepSeek', qwen: 'Qwen', gpt: 'GPT', llama: 'Llama', oss: 'OSS', ocr: 'OCR', it: 'IT' };
+function prettyModel(id) {
+  return shortModel(id).replace(/[-_]/g, ' ').split(' ').map((w) => {
+    const m = /^([a-z]+)(.*)$/i.exec(w);
+    if (!m) return w;
+    const base = TOKENS[m[1].toLowerCase()] || (/^v$/i.test(m[1]) ? 'v' : m[1][0].toUpperCase() + m[1].slice(1));
+    return base + m[2];
+  }).join(' ');
+}
+function fillModelCards(box) {
+  if (!box) return;
+  const cur = currentModel();
+  const list = state.models || [];
+  if (!list.length) {
+    box.replaceChildren(...[0, 1, 2, 3].map(() => h('div', { class: 'mcard skeleton' })));
+    return;
+  }
+  const def = state.defaultModel;
+  // Текущая модель первой, затем модель по умолчанию, остальные — в порядке API.
+  const sorted = [...list].sort((a, b) => (b.id === cur) - (a.id === cur) || (b.id === def) - (a.id === def));
+  box.replaceChildren(...sorted.map((m) => {
+    const vendor = vendorOf(m.id);
+    const hue = hueOf(vendor);
+    const vision = (m.input_modalities || m.modalities || []).includes?.('image') || m.vision;
+    const card = h('button', {
+      class: `mcard${m.id === cur ? ' active' : ''}`, dataset: { id: m.id }, title: m.id,
+      onclick: async () => {
+        await pickModel(m.id);
+        box.querySelectorAll('.mcard').forEach((c) => c.classList.toggle('active', c.dataset.id === m.id));
+      },
+    },
+    h('span', { class: 'mcard-badge', text: monogram(vendor) }),
+    h('span', { class: 'mcard-check' }, icon('i-check')),
+    h('span', { class: 'mcard-text' },
+      h('b', { text: prettyModel(m.id) }),
+      h('span', { text: vision ? `${vendor} · фото` : vendor })));
+    card.style.setProperty('--h', String(hue)); // через CSSOM: CSP запрещает атрибут style
+    return card;
+  }));
+}
+
 function welcome() {
   const agent = currentMode() === 'agent';
   const items = agent ? [
@@ -1080,9 +1239,14 @@ function welcome() {
   const circ = document.createElementNS(SVG, 'circle');
   circ.setAttribute('cx', '50'); circ.setAttribute('cy', '50'); circ.setAttribute('r', '48');
   orbit.append(circ);
+  const models = h('div', { class: 'mcards' });
+  fillModelCards(models);
   return h('div', { class: 'welcome' },
     h('div', { class: 'orb' }, orbit, logoMark()),
     h('h1', {}, agent ? 'Чем ' : 'О чём ', h('span', { class: 'grad', text: agent ? 'займёмся' : 'поговорим' }), '?'),
+    h('div', { class: 'wsec' }, h('span', { text: 'Модель' })),
+    models,
+    h('div', { class: 'wsec' }, h('span', { text: 'Быстрый старт' })),
     h('div', { class: 'tiles' }, items.map(([ic, t, sub, p], i) => h('button', {
       class: 'tile', style: null, dataset: { i: String(i) },
       onclick: () => { $('#input').value = p; autosize(); $('#input').focus(); },
@@ -1250,6 +1414,7 @@ function handleEvent(ev) {
     case 'tool_start': L.tools[d.id] = { output: '', progress: '' }; break;
     case 'tool_progress': if (L.tools[d.id]) L.tools[d.id].progress = d.text; break;
     case 'tool_output': if (L.tools[d.id]) L.tools[d.id].output += d.chunk; break;
+    case 'subagents': if (L.tools[d.id]) L.tools[d.id].agents = d.agents; break;
     case 'tool_done':
       L.msgs.push({ role: 'tool', id: d.messageId, tool_call_id: d.id, content: d.content, meta: d.meta || {} });
       delete L.tools[d.id];
@@ -1484,8 +1649,22 @@ window.addEventListener('drop', (e) => {
 });
 
 // ====================== Скачивание ======================
-/** В обычном браузере — по ссылке с cookie; в Mini App — по одноразовому билету. */
+/**
+ * В браузере — обычное скачивание (по билету, если вход по токену).
+ * В Telegram файл присылает бот в чат: адрес сервера нигде не показывается.
+ */
 async function download(apiPath, query = {}, fileName = '') {
+  const tgm = inTelegram && /^\/api\/conversations\/([\w-]{16})\/(download|archive|export)$/.exec(apiPath);
+  if (tgm) {
+    const kind = { download: 'file', archive: 'archive', export: 'export' }[tgm[2]];
+    toast('Отправляю в чат с ботом…');
+    try {
+      await api(`/conversations/${tgm[1]}/tg-send`, { method: 'POST', body: { kind, path: query.path } });
+      toast(`Файл «${fileName || 'файл'}» отправлен в чат с ботом`);
+      haptic();
+    } catch (e) { toast(e.message, 'error'); }
+    return;
+  }
   const qs = new URLSearchParams(query);
   if (token) {
     try {
@@ -1494,11 +1673,6 @@ async function download(apiPath, query = {}, fileName = '') {
     } catch (e) { toast(e.message, 'error'); return; }
   }
   const url = `${apiPath}${qs.toString() ? `?${qs}` : ''}`;
-  const app = tg();
-  if (app?.downloadFile && app.isVersionAtLeast?.('8.0')) {
-    try { app.downloadFile({ url: new URL(url, location.origin).href, file_name: fileName || 'file' }); return; } catch { /* ниже */ }
-  }
-  if (app?.openLink && token) { app.openLink(new URL(url, location.origin).href); return; }
   const a = h('a', { href: url, download: fileName || '' });
   document.body.append(a);
   a.click();
@@ -1767,12 +1941,28 @@ window.addEventListener('popstate', () => {
   if (m) openConversation(m[1]); else newChatScreen();
 });
 
+// ====================== Смена адреса сервера ======================
+// Запоминаем, как найти сервер после перезапуска, и заранее берём токен для переноса входа.
+async function prepareRelocation(me) {
+  if (me.locator) localStorage.setItem('ac_loc', JSON.stringify(me.locator));
+  if (!token) {
+    try {
+      const d = await api('/handoff-token', { method: 'POST', body: {} });
+      if (d.token) { token = d.token; tokenStore.setItem('ac_token', token); }
+    } catch { /* не критично */ }
+  }
+  if ('serviceWorker' in navigator && window.isSecureContext) {
+    navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => {});
+  }
+}
+
 // ====================== Запуск ======================
 async function boot(reconnect = false) {
   let me;
   try { me = await api('/me'); } catch { return; }
   state.me = me;
   if (!me.authenticated) { showLogin(); return; }
+  prepareRelocation(me);
   $('#login').classList.add('hidden');
   $('#app').classList.remove('hidden');
   try { state.defaults = (await api('/settings')).defaults; } catch { state.defaults = { mode: 'agent', model: '', settings: {} }; }

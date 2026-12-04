@@ -1,0 +1,27 @@
+/* Экран переподключения: используется приложением и офлайн-страницей. */
+.reloc-page { margin: 0; background: #000; color: #f4f4f5; font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif; overflow: hidden; }
+.reloc, .reloc * { box-sizing: border-box; }
+.reloc {
+  position: fixed; inset: 0; z-index: 1000; display: grid; place-items: center; padding: 24px;
+  background: radial-gradient(80% 60% at 50% 0%, rgba(91, 140, 255, .10), transparent 60%), rgba(0, 0, 0, .92);
+  -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px);
+  animation: relocIn .35s ease both; color: #f4f4f5;
+}
+@keyframes relocIn { from { opacity: 0; } }
+.reloc-card { box-sizing: border-box; width: min(420px, 100%); text-align: center; padding: 34px 26px 26px; border-radius: 28px; background: linear-gradient(180deg, #0f0f12, #08080a); border: 1px solid rgba(255, 255, 255, .08); box-shadow: 0 40px 80px -30px rgba(0, 0, 0, 1), inset 0 1px 0 rgba(255, 255, 255, .05); }
+.reloc-orb { position: relative; width: 92px; height: 92px; margin: 0 auto 22px; }
+.reloc-ring { position: absolute; inset: 0; border-radius: 50%; border: 1.5px solid transparent; border-top-color: #a5b4fc; border-right-color: rgba(165, 180, 252, .35); animation: relocSpin 1.4s linear infinite; }
+.reloc-ring.r2 { inset: 12px; border-top-color: #67e8f9; border-right-color: rgba(103, 232, 249, .3); animation-duration: 2.1s; animation-direction: reverse; }
+.reloc-core { position: absolute; inset: 31px; border-radius: 50%; background: radial-gradient(circle at 35% 30%, #c7d2fe, #5b8cff 60%, #312e81); box-shadow: 0 0 24px rgba(91, 140, 255, .6); animation: relocPulse 2s ease-in-out infinite; }
+@keyframes relocSpin { to { transform: rotate(360deg); } }
+@keyframes relocPulse { 50% { transform: scale(.82); opacity: .75; } }
+.reloc h2 { margin: 0 0 8px; font-size: 21px; letter-spacing: -.02em; font-weight: 700; }
+.reloc p { margin: 0 0 20px; color: #a1a1aa; font-size: 14px; line-height: 1.55; }
+.reloc-status { display: flex; align-items: center; gap: 9px; justify-content: center; padding: 10px 14px; border-radius: 14px; background: #0b0b0e; border: 1px solid rgba(255, 255, 255, .06); font-size: 13px; color: #d4d4d8; }
+.reloc-dot { width: 7px; height: 7px; border-radius: 50%; background: #a5b4fc; animation: relocPulse 1.4s ease-in-out infinite; }
+.reloc-time { margin-left: auto; font: 12px/1 ui-monospace, SFMono-Regular, Menlo, monospace; color: #71717a; }
+.reloc-btns { display: flex; flex-direction: column; gap: 8px; margin-top: 16px; }
+.reloc-btns:empty { display: none; }
+.reloc-btn { appearance: none; border: 0; border-radius: 14px; padding: 12px 16px; font: 600 14px/1 inherit; font-family: inherit; background: #fff; color: #000; cursor: pointer; transition: transform .15s, opacity .2s; }
+.reloc-btn:active { transform: scale(.98); }
+.reloc-btn.ghost { background: transparent; color: #e4e4e7; border: 1px solid rgba(255, 255, 255, .12); }

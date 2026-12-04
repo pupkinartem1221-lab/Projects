@@ -131,6 +131,11 @@ export function recordLoginSuccess(req) {
 }
 
 // ---------- Заголовки безопасности ----------
+// Канал, где сервер публикует свой новый адрес (см. locator.js).
+const LOCATOR_ORIGIN = (() => {
+  if (/^(0|off|false|no)$/i.test(process.env.LOCATOR || '')) return '';
+  try { const u = new URL(process.env.LOCATOR_URL || 'https://ntfy.sh'); return u.protocol === 'https:' || ['127.0.0.1', 'localhost'].includes(u.hostname) ? u.origin : ''; } catch { return ''; }
+})();
 export function securityHeaders(req, res, next) {
   res.setHeader('Content-Security-Policy', [
     "default-src 'self'",
@@ -138,7 +143,9 @@ export function securityHeaders(req, res, next) {
     "style-src 'self'",
     "img-src 'self' data: blob:",
     "font-src 'self'",
-    "connect-src 'self'",
+    // Кроме своего адреса: канал адресов и проверка, что новый адрес сервера уже отвечает.
+    `connect-src 'self' ${LOCATOR_ORIGIN} https://*.trycloudflare.com https://*.lhr.life`.replace(/\s+/g, ' '),
+    "worker-src 'self'",
     "media-src 'self' blob:",
     "frame-src 'self' blob:",
     "object-src 'none'",

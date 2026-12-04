@@ -15,6 +15,7 @@ import {
   MODEL_RE, MODES, defaults, saveDefaults, createConversation, buildUserContent, postMessage, regenerate, editAndResend, continueConversation,
 } from './actions.js';
 import * as telegram from './telegram.js';
+import { locatorInfo, startLocator, stopLocator } from './locator.js';
 
 const problems = validateConfig();
 if (problems.length) {
@@ -48,7 +49,19 @@ app.get(['/', '/c/:id'], (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   res.sendFile(path.join(pub, 'index.html'));
 });
-app.get('/healthz', (req, res) => res.json({ ok: true }));
+// Проверка живости доступна с любого адреса: по ней страница со старого адреса
+// убеждается, что новый сервер уже отвечает. Ничего, кроме ok, здесь не отдаём.
+app.get('/healthz', (req, res) => {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({ ok: true });
+});
+// Service worker: при перезагрузке страницы на «умершем» адресе показывает экран переподключения.
+app.get('/sw.js', (req, res) => {
+  res.setHeader('Cache-Control', 'no-cache');
+  res.setHeader('Service-Worker-Allowed', '/');
+  res.sendFile(path.join(pub, 'sw.js'));
+});
 
 // ---------- API ----------
 const api = express.Router();
@@ -72,6 +85,7 @@ api.get('/me', (req, res) => {
     runMode: config.runMode,
     shutdownAt: config.shutdownAt || null,
     telegram: telegram.enabled() ? { bot: telegram.botUsername() } : null,
+    locator: userOf(req) ? locatorInfo() : null,
   });
 });
 
@@ -102,6 +116,16 @@ api.post('/login', (req, res) => {
   setSessionCookie(req, res, token);
   // Mini App во фрейме Telegram Web не получает cookie — ему нужен токен в ответе.
   return res.json(req.headers['x-token-mode'] === '1' ? { ok: true, token } : { ok: true });
+});
+
+// Перенос входа на новый адрес сервера: страница заранее получает токен сессии,
+// чтобы после смены адреса не вводить пароль заново.
+api.post('/handoff-token', (req, res) => {
+  const user = userOf(req);
+  if (!user) return res.status(401).json({ error: 'Требуется вход' });
+  const t = bearerToken(req);
+  if (t) return res.json({ token: t });
+  return res.json({ token: sessions.create(req.headers['user-agent'], user) });
 });
 
 api.post('/logout', (req, res) => {
@@ -265,26 +289,31 @@ api.get('/conversations/:id/events', (req, res) => {
   return undefined;
 });
 
-api.get('/conversations/:id/export', (req, res) => {
-  const c = conv(req, res);
-  if (!c) return;
+function exportMarkdown(c) {
   const lines = [`# ${c.title}`, '', `Модель: ${c.model} · Режим: ${c.mode === 'agent' ? 'агент' : 'чат'}`, ''];
   for (const m of messages.list(c.id)) {
     if (m.meta?.error) continue;
     const text = typeof m.content === 'string' ? m.content
       : (m.content || []).map((p) => (p.type === 'text' ? p.text : '[изображение]')).join('\n');
-    if (m.role === 'user') lines.push('## 👤 Пользователь', '', text, '');
+    if (m.role === 'user') lines.push('## Пользователь', '', text, '');
     else if (m.role === 'assistant') {
-      if (text) lines.push('## 🤖 Ассистент', '', text, '');
-      for (const tc of m.tool_calls || []) lines.push(`> 🔧 \`${tc.function.name}\` ${tc.function.arguments.slice(0, 500)}`, '');
+      if (text) lines.push('## Ассистент', '', text, '');
+      for (const tc of m.tool_calls || []) lines.push(`> Инструмент \`${tc.function.name}\` ${tc.function.arguments.slice(0, 500)}`, '');
     } else if (m.role === 'tool') {
       lines.push('```text', String(text).slice(0, 4000), '```', '');
     }
   }
   const name = `${c.title.replace(/[^\p{L}\p{N} _-]+/gu, '').trim().slice(0, 60) || 'chat'}.md`;
+  return { name, text: lines.join('\n') };
+}
+
+api.get('/conversations/:id/export', (req, res) => {
+  const c = conv(req, res);
+  if (!c) return;
+  const { name, text } = exportMarkdown(c);
   res.setHeader('Content-Type', 'text/markdown; charset=utf-8');
   res.setHeader('Content-Disposition', `attachment; filename="chat.md"; filename*=UTF-8''${encodeURIComponent(name)}`);
-  res.send(lines.join('\n'));
+  res.send(text);
 });
 
 // ----- Файлы песочницы -----
@@ -337,6 +366,46 @@ api.get('/conversations/:id/archive', wrap(async (req, res) => {
   const stream = await sandbox.archiveStream(c.id, p, { network: netOf(c) });
   attachmentHeaders(res, `${p === '/workspace' ? 'workspace' : path.posix.basename(p)}.tar.gz`);
   stream.pipe(res);
+}));
+
+// В Telegram Mini App файлы присылает бот в чат: так нигде не показывается адрес сервера.
+const TG_MAX = 49 * 1024 * 1024; // предел Bot API для отправки файлов
+api.post('/conversations/:id/tg-send', wrap(async (req, res) => {
+  const c = conv(req, res);
+  if (!c) return;
+  const t = bearerToken(req);
+  const m = /^telegram:(\d{1,20})$/.exec((t && sessions.agentOf(t)) || '');
+  if (!m || !telegram.enabled()) return res.status(400).json({ error: 'Доступно только в Telegram' });
+  if (telegram.userIdFor(m[1]) !== req.user) return res.status(403).json({ error: 'Нет доступа' });
+  const kind = req.body?.kind;
+  let buf;
+  let name;
+  if (kind === 'file') {
+    const r = await sandbox.readFileBytes(c.id, String(req.body.path || ''), { maxBytes: TG_MAX, restrictToWorkspace: true, network: netOf(c) });
+    if (r.truncated) return res.status(413).json({ error: 'Файл больше 49 МБ — Telegram не позволит его отправить' });
+    buf = r.data;
+    name = path.posix.basename(r.path) || 'file';
+  } else if (kind === 'archive') {
+    const p = sandbox.resolveContainerPath(String(req.body.path || '/workspace'), { restrictToWorkspace: true });
+    const stream = await sandbox.archiveStream(c.id, p, { network: netOf(c) });
+    const chunks = [];
+    let size = 0;
+    for await (const ch of stream) {
+      size += ch.length;
+      if (size > TG_MAX) { stream.destroy(); return res.status(413).json({ error: 'Архив больше 49 МБ — Telegram не позволит его отправить' }); }
+      chunks.push(ch);
+    }
+    buf = Buffer.concat(chunks);
+    name = `${p === '/workspace' ? 'workspace' : path.posix.basename(p)}.tar.gz`;
+  } else if (kind === 'export') {
+    const e = exportMarkdown(c);
+    buf = Buffer.from(e.text, 'utf8');
+    name = e.name;
+  } else {
+    return res.status(400).json({ error: 'Неизвестный тип' });
+  }
+  await telegram.sendDocumentTo(m[1], buf, name, c.title);
+  return res.json({ ok: true });
 }));
 
 api.put('/conversations/:id/upload', express.raw({ type: () => true, limit: '100mb' }), wrap(async (req, res) => {
@@ -401,6 +470,7 @@ const server = app.listen(config.port, config.host, async () => {
     sandbox.ensureImage((m) => console.log(`[sandbox] ${m}`)).catch((e) => console.error('[sandbox] образ:', e.message));
   }
   if (telegram.enabled()) telegram.start().catch((e) => console.error('[telegram]', e.message));
+  startLocator();
 });
 server.requestTimeout = 0; // SSE и большие загрузки
 server.headersTimeout = 60000;
@@ -418,6 +488,7 @@ async function shutdown(sig) {
   shuttingDown = true;
   console.log(`[agent-chat] ${sig}: сохраняю состояние и выключаюсь…`);
   telegram.stop();
+  stopLocator();
   stopAllRuns();
   server.close();
   for (let i = 0; i < 40 && anyRunActive(); i++) await new Promise((r) => setTimeout(r, 250));

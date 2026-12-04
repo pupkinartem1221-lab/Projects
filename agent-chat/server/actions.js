@@ -98,7 +98,7 @@ export function publicUrl() {
   if (config.publicUrlFile) {
     try {
       const u = fs.readFileSync(config.publicUrlFile, 'utf8').trim().replace(/\/+$/, '');
-      if (/^https:\/\/[\w.-]+(:\d+)?$/.test(u)) return u;
+      if (/^https:\/\/[\w.-]+(:\d+)?$/.test(u) || /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(u)) return u; // http — локальная проверка
     } catch { /* нет файла */ }
   }
   return /^https:\/\//.test(config.publicUrl) ? config.publicUrl : '';
