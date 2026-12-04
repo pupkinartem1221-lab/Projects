@@ -58,7 +58,8 @@ export const config = {
 
   telegram: {
     // Токен вида 123456789:AA...; кавычки, пробелы и «TELEGRAM_BOT_TOKEN=» при копировании отбрасываются.
-    token: (/\d{5,15}:[A-Za-z0-9_-]{30,50}/.exec(process.env.TELEGRAM_BOT_TOKEN || '') || [''])[0],
+    // Пробелы, переносы строк и невидимые символы внутри (частая беда при копировании с телефона) убираются.
+    token: (/\d{5,15}:[A-Za-z0-9_-]{30,50}/.exec((process.env.TELEGRAM_BOT_TOKEN || '').replace(/[\s\u200b-\u200d\ufeff\u2060]+/g, '')) || [''])[0],
     tokenRaw: !!(process.env.TELEGRAM_BOT_TOKEN || '').trim(),
     // Telegram-аккаунт владельца: видит те же чаты, что и вход по паролю.
     ownerId: /^\d{1,20}$/.test((process.env.TELEGRAM_CHAT_ID || '').trim()) ? process.env.TELEGRAM_CHAT_ID.trim() : '',
