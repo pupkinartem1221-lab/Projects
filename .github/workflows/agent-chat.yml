@@ -34,6 +34,7 @@ concurrency:
 permissions:
   contents: write
   actions: write
+  deployments: write
 
 jobs:
   serve:

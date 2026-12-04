@@ -45,7 +45,7 @@ Workflow `.github/workflows/agent-chat.yml`:
 - `AGENT_CHAT_ENABLED=false` останавливает всё, включая эстафету перезапусков.
 - `CHAT_PUBLIC_URL` — адрес при использовании своего туннеля.
 
-**Первый запуск:** Actions → *Agent Chat* → *Run workflow*. Ссылка на чат появится в отчёте о запуске (Summary).
+**Первый запуск:** Actions → *Agent Chat* → *Run workflow*. Ссылка на чат появится через 3–5 минут на главной странице репозитория справа: **Deployments → agent-chat** (кнопка *View deployment*). Она же есть в отчёте о запуске (Summary).
 
 ### Важно знать
 
