@@ -12,7 +12,7 @@ import {
   loginBlockedFor, recordLoginFailure, recordLoginSuccess, parseCookies, COOKIE, bearerToken, createTicket, checkTicket,
 } from './security.js';
 import {
-  MODEL_RE, MODES, defaults, saveDefaults, createConversation, buildUserContent, postMessage, regenerate, editAndResend, continueConversation,
+  MODEL_RE, MODES, defaults, saveDefaults, createConversation, buildUserContent, postMessage, regenerate, editAndResend, continueConversation, exportMarkdown,
 } from './actions.js';
 import * as telegram from './telegram.js';
 import { locatorInfo, startLocator, stopLocator } from './locator.js';
@@ -289,23 +289,6 @@ api.get('/conversations/:id/events', (req, res) => {
   return undefined;
 });
 
-function exportMarkdown(c) {
-  const lines = [`# ${c.title}`, '', `Модель: ${c.model} · Режим: ${c.mode === 'agent' ? 'агент' : 'чат'}`, ''];
-  for (const m of messages.list(c.id)) {
-    if (m.meta?.error) continue;
-    const text = typeof m.content === 'string' ? m.content
-      : (m.content || []).map((p) => (p.type === 'text' ? p.text : '[изображение]')).join('\n');
-    if (m.role === 'user') lines.push('## Пользователь', '', text, '');
-    else if (m.role === 'assistant') {
-      if (text) lines.push('## Ассистент', '', text, '');
-      for (const tc of m.tool_calls || []) lines.push(`> Инструмент \`${tc.function.name}\` ${tc.function.arguments.slice(0, 500)}`, '');
-    } else if (m.role === 'tool') {
-      lines.push('```text', String(text).slice(0, 4000), '```', '');
-    }
-  }
-  const name = `${c.title.replace(/[^\p{L}\p{N} _-]+/gu, '').trim().slice(0, 60) || 'chat'}.md`;
-  return { name, text: lines.join('\n') };
-}
 
 api.get('/conversations/:id/export', (req, res) => {
   const c = conv(req, res);

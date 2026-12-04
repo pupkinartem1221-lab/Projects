@@ -383,6 +383,32 @@ export const userSettings = {
   set: (owner, key, value) => udb(owner).q.setPut.run(key, j(value)),
 };
 
+/** Сводка по данным пользователя (для раздела «Аккаунт»). */
+export function userStats(owner) {
+  const { q, db: d } = udb(owner);
+  let bytes = 0;
+  for (const x of ['', '-wal']) { try { bytes += fs.statSync(fileOf(owner) + x).size; } catch { /* нет файла */ } }
+  return {
+    chats: q.convCount.get().n,
+    messages: d.prepare("SELECT COUNT(*) n FROM messages WHERE role IN ('user','assistant') AND content != '\"\"'").get().n,
+    memories: q.memCount.get().n,
+    since: d.prepare('SELECT MIN(created_at) t FROM conversations').get().t || null,
+    bytes,
+  };
+}
+
+/** Удалить все чаты, память и настройки пользователя, не удаляя сам доступ. Возвращает id удалённых чатов. */
+export function clearUserData(owner) {
+  const { db: d, q } = udb(owner);
+  const ids = q.convIds.all().map((r) => r.id);
+  tx(d, () => {
+    d.exec('DELETE FROM messages; DELETE FROM conversations; DELETE FROM memories; DELETE FROM settings;');
+  });
+  tx(db, () => { for (const id of ids) qIdxDel.run(id); });
+  try { d.exec('VACUUM'); } catch { /* ignore */ }
+  return ids;
+}
+
 /** Полное удаление данных пользователя: его файл базы и записи в указателе. */
 export function deleteUserData(owner) {
   if (!isUserId(owner) || owner === OWNER) return false;
@@ -429,6 +455,7 @@ export const sessions = {
     return r && r.expires_at > now() ? r.user_agent : null;
   },
   delete: (token) => db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(hashToken(String(token))),
+  countForUser: (userId) => db.prepare('SELECT COUNT(*) n FROM sessions WHERE user_id = ? AND expires_at > ?').get(String(userId), now()).n,
   deleteForUser: (userId) => db.prepare('DELETE FROM sessions WHERE user_id = ?').run(String(userId)),
   purgeExpired: () => db.prepare('DELETE FROM sessions WHERE expires_at < ?').run(now()),
 };
