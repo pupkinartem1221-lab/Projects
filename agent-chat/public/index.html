@@ -2,15 +2,14 @@
 <html lang="ru" data-theme="dark">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
-  <meta name="color-scheme" content="light dark">
+  <meta name="viewport" content="width=device-width, initial-scale=1, minimum-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content">
+  <meta name="color-scheme" content="dark">
   <meta name="referrer" content="no-referrer">
-  <meta name="theme-color" content="#0b0c10">
+  <meta name="theme-color" content="#000000">
   <title>Агент</title>
   <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/static/styles.css">
-  <link rel="stylesheet" href="/vendor/hljs-light.css" id="hljs-light" disabled>
-  <link rel="stylesheet" href="/vendor/hljs-dark.css" id="hljs-dark">
+  <link rel="stylesheet" href="/vendor/hljs-dark.css">
 </head>
 <body>
   <!-- Набор иконок: всё нарисовано векторами, без эмодзи и картинок -->
@@ -99,7 +98,6 @@
     <form id="login-form" class="login-card" autocomplete="on">
       <div class="login-mark"><svg class="mark"><use href="#logo"/></svg></div>
       <h1>Агент</h1>
-      <p class="muted">Ваш ИИ-агент с собственным Linux-компьютером</p>
       <label class="input-icon">
         <svg class="i"><use href="#i-lock"/></svg>
         <input id="login-password" type="password" autocomplete="current-password" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="Пароль" required>
@@ -127,14 +125,7 @@
       <div class="sidebar-bottom">
         <button id="btn-memory" class="side-link"><svg class="i"><use href="#i-memory"/></svg><span>Память</span></button>
         <button id="btn-defaults" class="side-link"><svg class="i"><use href="#i-sliders"/></svg><span>Настройки</span></button>
-        <div class="side-row">
-          <div class="theme-switch" id="theme-switch" role="radiogroup" aria-label="Тема">
-            <button data-theme="light" title="Светлая"><svg class="i"><use href="#i-sun"/></svg></button>
-            <button data-theme="system" title="Как в системе"><svg class="i"><use href="#i-monitor"/></svg></button>
-            <button data-theme="dark" title="Тёмная"><svg class="i"><use href="#i-moon"/></svg></button>
-          </div>
-          <button id="btn-logout" class="icon-btn" title="Выйти"><svg class="i"><use href="#i-logout"/></svg></button>
-        </div>
+        <button id="btn-logout" class="side-link"><svg class="i"><use href="#i-logout"/></svg><span>Выйти</span></button>
       </div>
     </aside>
     <div id="sidebar-backdrop" class="scrim"></div>
@@ -156,7 +147,7 @@
           <div class="tb-sep only-desktop"></div>
           <button id="btn-chat-settings" class="icon-btn" title="Настройки чата"><svg class="i"><use href="#i-sliders"/></svg></button>
           <button id="btn-export" class="icon-btn only-desktop" title="Экспорт в Markdown"><svg class="i"><use href="#i-share"/></svg></button>
-          <button id="btn-files" class="icon-btn" title="Файлы песочницы"><svg class="i"><use href="#i-panel"/></svg></button>
+          <button id="btn-files" class="icon-btn" title="Файлы"><svg class="i"><use href="#i-panel"/></svg></button>
         </div>
       </header>
       <div id="banner" class="banner hidden"></div>
@@ -172,7 +163,7 @@
           <div class="composer-bar">
             <button id="btn-attach" class="icon-btn" title="Прикрепить файлы"><svg class="i"><use href="#i-clip"/></svg></button>
             <input id="file-input" type="file" multiple hidden>
-            <div class="composer-hint" id="composer-hint"></div>
+            <div class="composer-spacer"></div>
             <button id="btn-send" class="send-btn" title="Отправить" disabled><svg class="i"><use href="#i-arrow-up"/></svg></button>
             <button id="btn-stop" class="send-btn stop hidden" title="Остановить"><svg class="ring" viewBox="0 0 40 40"><circle cx="20" cy="20" r="17"/></svg><svg class="i"><use href="#i-stop"/></svg></button>
           </div>

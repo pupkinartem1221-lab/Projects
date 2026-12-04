@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { config } from './config.js';
-import { sessions } from './store.js';
+import { sessions, OWNER } from './store.js';
 
 export const COOKIE = 'ac_session';
 
@@ -53,27 +53,30 @@ export function bearerToken(req) {
   return m ? m[1] : null;
 }
 
-export function isAuthenticated(req) {
-  if (!config.password && config.allowNoAuth) return true;
+/** Пользователь запроса (id) или null, если вход не выполнен. */
+export function userOf(req) {
+  if (!config.password && config.allowNoAuth) return OWNER;
   const bearer = bearerToken(req);
-  if (bearer) return sessions.valid(bearer);
-  return sessions.valid(parseCookies(req.headers.cookie)[COOKIE]);
+  if (bearer) return sessions.userOf(bearer);
+  return sessions.userOf(parseCookies(req.headers.cookie)[COOKIE]);
 }
+export const isAuthenticated = (req) => !!userOf(req);
 
 // ---------- Одноразовые ссылки для скачивания ----------
-// Билет привязан к конкретному пути API и живёт 5 минут.
-const tickets = new Map(); // ticket -> {path, exp}
-export function createTicket(path) {
+// Билет привязан к пользователю и конкретному пути API и живёт 5 минут.
+const tickets = new Map(); // ticket -> {path, user, exp}
+export function createTicket(path, user) {
   const now = Date.now();
   for (const [k, v] of tickets) if (v.exp < now) tickets.delete(k);
   if (tickets.size > 1000) tickets.clear();
   const t = crypto.randomBytes(24).toString('base64url');
-  tickets.set(t, { path, exp: now + 5 * 60 * 1000 });
+  tickets.set(t, { path, user, exp: now + 5 * 60 * 1000 });
   return t;
 }
+/** id пользователя, которому выдан билет, или null. */
 export function checkTicket(t, path) {
   const v = tickets.get(t);
-  return !!v && v.exp > Date.now() && v.path === path;
+  return v && v.exp > Date.now() && v.path === path ? v.user : null;
 }
 
 // ---------- Ограничение попыток входа ----------

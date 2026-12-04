@@ -1,8 +1,8 @@
 // Общие действия с чатами: их используют и HTTP API, и Telegram-бот.
 import fs from 'node:fs';
 import { config } from './config.js';
-import { conversations, messages, settings as globalSettings } from './store.js';
-import { sanitizeSettings, startRun, activeRun } from './agent.js';
+import { conversations, messages, settings as globalSettings, OWNER } from './store.js';
+import { sanitizeSettings, startRun as rawStartRun, activeRun, activeRunsOf } from './agent.js';
 
 export const MODEL_RE = /^[A-Za-z0-9._\-/@:]{1,120}$/;
 export const MODES = new Set(['agent', 'chat']);
@@ -10,8 +10,16 @@ const IMG_RE = /^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/;
 
 const httpError = (message, status) => Object.assign(new Error(message), { status });
 
-export function defaults() {
-  const d = globalSettings.get('defaults', {}) || {};
+// Лимиты на одного пользователя (кроме владельца сервиса): защита от перерасхода ресурсов.
+const MAX_CONVS = 300;
+const MAX_PARALLEL = 2;
+
+const defaultsKey = (owner) => (owner === OWNER ? 'defaults' : `defaults:${owner}`);
+
+export function saveDefaults(owner, value) { globalSettings.set(defaultsKey(owner), value); }
+
+export function defaults(owner) {
+  const d = globalSettings.get(defaultsKey(owner), {}) || {};
   return {
     mode: MODES.has(d.mode) ? d.mode : 'agent',
     model: typeof d.model === 'string' && MODEL_RE.test(d.model) ? d.model : config.defaultModel,
@@ -19,9 +27,11 @@ export function defaults() {
   };
 }
 
-export function createConversation(b = {}) {
-  const d = defaults();
+export function createConversation(owner, b = {}) {
+  if (owner !== OWNER && conversations.count(owner) >= MAX_CONVS) throw httpError(`Достигнут лимит чатов (${MAX_CONVS}). Удалите старые.`, 400);
+  const d = defaults(owner);
   return conversations.create({
+    owner,
     title: typeof b.title === 'string' ? b.title.slice(0, 120) : undefined,
     mode: MODES.has(b.mode) ? b.mode : d.mode,
     model: typeof b.model === 'string' && MODEL_RE.test(b.model) ? b.model : d.model,
@@ -42,14 +52,24 @@ export function buildUserContent(b) {
   return [{ type: 'text', text: text || 'Посмотри на изображение.' }, ...images.map((url) => ({ type: 'image_url', image_url: { url } }))];
 }
 
-export function postMessage(convId, content) {
+// Проверяем до любых изменений истории, чтобы отказ не оставлял «висящих» сообщений.
+function assertCanRun(convId) {
   if (activeRun(convId)) throw httpError('Дождитесь окончания ответа или остановите его', 409);
+  const c = conversations.get(convId);
+  if (c && c.owner !== OWNER && activeRunsOf(c.owner) >= MAX_PARALLEL) {
+    throw httpError(`Одновременно можно выполнять не больше ${MAX_PARALLEL} задач`, 429);
+  }
+}
+const startRun = (convId) => rawStartRun(convId);
+
+export function postMessage(convId, content) {
+  assertCanRun(convId);
   messages.add(convId, { role: 'user', content });
   return startRun(convId);
 }
 
 export function regenerate(convId) {
-  if (activeRun(convId)) throw httpError('Сначала остановите текущий ответ', 409);
+  assertCanRun(convId);
   const list = messages.list(convId);
   const lastUser = [...list].reverse().find((m) => m.role === 'user');
   if (!lastUser) throw httpError('Нечего перегенерировать', 400);
@@ -59,7 +79,7 @@ export function regenerate(convId) {
 }
 
 export function editAndResend(convId, messageId, content) {
-  if (activeRun(convId)) throw httpError('Сначала остановите текущий ответ', 409);
+  assertCanRun(convId);
   const m = Number.isInteger(messageId) ? messages.get(convId, messageId) : null;
   if (!m || m.role !== 'user') throw httpError('Сообщение не найдено', 400);
   messages.deleteFrom(convId, m.id);
@@ -68,7 +88,7 @@ export function editAndResend(convId, messageId, content) {
 }
 
 export function continueConversation(convId) {
-  if (activeRun(convId)) throw httpError('Ответ уже идёт', 409);
+  assertCanRun(convId);
   messages.add(convId, { role: 'user', content: 'Продолжай.' });
   return startRun(convId);
 }

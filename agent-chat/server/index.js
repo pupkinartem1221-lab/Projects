@@ -1,18 +1,18 @@
 import express from 'express';
 import path from 'node:path';
 import { config, validateConfig } from './config.js';
-import { conversations, messages, memories, settings as globalSettings, sessions, isId, closeDb } from './store.js';
+import { conversations, messages, memories, sessions, isId, closeDb, OWNER } from './store.js';
 import * as sandbox from './sandbox.js';
 import { listModels } from './munito.js';
 import {
   DEFAULT_SETTINGS, sanitizeSettings, startRun, stopRun, stopAllRuns, subscribe, activeRun, anyRunActive,
 } from './agent.js';
 import {
-  securityHeaders, sameOrigin, hostGuard, isAuthenticated, passwordMatches, setSessionCookie, clearSessionCookie,
+  securityHeaders, sameOrigin, hostGuard, userOf, passwordMatches, setSessionCookie, clearSessionCookie,
   loginBlockedFor, recordLoginFailure, recordLoginSuccess, parseCookies, COOKIE, bearerToken, createTicket, checkTicket,
 } from './security.js';
 import {
-  MODEL_RE, MODES, defaults, createConversation, buildUserContent, postMessage, regenerate, editAndResend, continueConversation,
+  MODEL_RE, MODES, defaults, saveDefaults, createConversation, buildUserContent, postMessage, regenerate, editAndResend, continueConversation,
 } from './actions.js';
 import * as telegram from './telegram.js';
 
@@ -61,13 +61,13 @@ const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).cat
 // Одноразовые ссылки (скачивание файлов в Telegram Mini App, где нет cookie):
 // GET-запрос с ?ticket=... к тому же пути, для которого билет выдан.
 api.use((req, res, next) => {
-  if (req.method === 'GET' && typeof req.query.ticket === 'string') req.ticketAuth = checkTicket(req.query.ticket, req.path);
+  if (req.method === 'GET' && typeof req.query.ticket === 'string') req.ticketUser = checkTicket(req.query.ticket, req.path);
   next();
 });
 
 api.get('/me', (req, res) => {
   res.json({
-    authenticated: isAuthenticated(req),
+    authenticated: !!userOf(req),
     authRequired: !!config.password,
     runMode: config.runMode,
     shutdownAt: config.shutdownAt || null,
@@ -85,7 +85,7 @@ api.post('/tg-auth', (req, res) => {
     return res.status(401).json({ error: r.error });
   }
   recordLoginSuccess(req);
-  const token = sessions.create(`telegram:${r.user.id}`);
+  const token = sessions.create(`telegram:${r.user.id}`, r.userId);
   return res.json({ ok: true, token, user: { id: r.user.id, name: r.user.first_name || '' } });
 });
 
@@ -98,7 +98,7 @@ api.post('/login', (req, res) => {
     return setTimeout(() => res.status(401).json({ error: 'Неверный пароль' }), 400 + Math.random() * 400);
   }
   recordLoginSuccess(req);
-  const token = sessions.create(req.headers['user-agent']);
+  const token = sessions.create(req.headers['user-agent'], OWNER);
   setSessionCookie(req, res, token);
   // Mini App во фрейме Telegram Web не получает cookie — ему нужен токен в ответе.
   return res.json(req.headers['x-token-mode'] === '1' ? { ok: true, token } : { ok: true });
@@ -112,16 +112,21 @@ api.post('/logout', (req, res) => {
 });
 
 // Всё, что ниже, — только после входа.
-api.use((req, res, next) => (req.ticketAuth || isAuthenticated(req) ? next() : res.status(401).json({ error: 'Требуется вход' })));
+// Каждый запрос ниже выполняется от имени конкретного пользователя (req.user):
+// он видит и меняет только свои чаты, песочницы, память и настройки.
+api.use((req, res, next) => {
+  req.user = req.ticketUser || userOf(req);
+  return req.user ? next() : res.status(401).json({ error: 'Требуется вход' });
+});
 
 api.post('/ticket', (req, res) => {
   const p = String(req.body?.path || '');
   if (!/^\/api\/conversations\/[\w-]{16}\/(download|archive|export)$/.test(p)) return res.status(400).json({ error: 'Недопустимый путь' });
-  res.json({ ticket: createTicket(p.slice(4)) });
+  res.json({ ticket: createTicket(p.slice(4), req.user) });
 });
 
 api.post('/logout-all', (req, res) => {
-  sessions.deleteAll();
+  sessions.deleteForUser(req.user);
   clearSessionCookie(req, res);
   res.json({ ok: true });
 });
@@ -144,36 +149,36 @@ api.get('/models', wrap(async (req, res) => {
 }));
 
 
-api.get('/settings', (req, res) => res.json({ defaults: defaults(), base: DEFAULT_SETTINGS }));
+api.get('/settings', (req, res) => res.json({ defaults: defaults(req.user), base: DEFAULT_SETTINGS }));
 api.put('/settings', (req, res) => {
   const b = req.body || {};
-  const d = defaults();
+  const d = defaults(req.user);
   const next = {
     mode: MODES.has(b.mode) ? b.mode : d.mode,
     model: typeof b.model === 'string' && MODEL_RE.test(b.model) ? b.model : d.model,
     settings: sanitizeSettings(b.settings || {}, d.settings),
   };
-  globalSettings.set('defaults', next);
+  saveDefaults(req.user, next);
   res.json({ defaults: next });
 });
 
 // ----- Чаты -----
 const conv = (req, res) => {
   const id = req.params.id;
-  const c = isId(id) ? conversations.get(id) : null;
+  const c = isId(id) ? conversations.getOwned(id, req.user) : null;
   if (!c) { res.status(404).json({ error: 'Чат не найден' }); return null; }
   return c;
 };
 
 api.get('/conversations', (req, res) => {
   const q = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 200) : '';
-  const list = q ? conversations.search(q) : conversations.list();
+  const list = q ? conversations.search(req.user, q) : conversations.list(req.user);
   res.json({ conversations: list.map((c) => ({ ...c, settings: undefined, running: !!activeRun(c.id) })) });
 });
 
 api.post('/conversations', (req, res) => {
   const b = req.body || {};
-  res.json({ conversation: createConversation({ mode: b.mode, model: b.model, settings: b.settings }) });
+  res.json({ conversation: createConversation(req.user, { mode: b.mode, model: b.model, settings: b.settings }) });
 });
 
 api.get('/conversations/:id', (req, res) => {
@@ -356,19 +361,19 @@ api.post('/conversations/:id/mkdir', wrap(async (req, res) => {
 }));
 
 // ----- Память -----
-api.get('/memory', (req, res) => res.json({ memories: memories.list() }));
+api.get('/memory', (req, res) => res.json({ memories: memories.list(req.user) }));
 api.post('/memory', (req, res) => {
   const text = String(req.body?.text || '').trim().slice(0, 500);
   if (!text) return res.status(400).json({ error: 'Пустой текст' });
-  if (memories.count() >= 200) return res.status(400).json({ error: 'Память заполнена (200 записей)' });
-  return res.json({ id: memories.add(text) });
+  if (memories.count(req.user) >= 200) return res.status(400).json({ error: 'Память заполнена (200 записей)' });
+  return res.json({ id: memories.add(req.user, text) });
 });
 api.patch('/memory/:mid', (req, res) => {
   const text = String(req.body?.text || '').trim().slice(0, 500);
   if (!text) return res.status(400).json({ error: 'Пустой текст' });
-  return res.json({ ok: memories.update(Number(req.params.mid), text) });
+  return res.json({ ok: memories.update(req.user, Number(req.params.mid), text) });
 });
-api.delete('/memory/:mid', (req, res) => res.json({ ok: memories.delete(Number(req.params.mid)) }));
+api.delete('/memory/:mid', (req, res) => res.json({ ok: memories.delete(req.user, Number(req.params.mid)) }));
 
 api.use((req, res) => res.status(404).json({ error: 'Не найдено' }));
 
@@ -392,7 +397,7 @@ const server = app.listen(config.port, config.host, async () => {
   console.log(`[agent-chat] http://${config.host}:${config.port}  (данные: ${config.dataDir})`);
   if (!(await sandbox.dockerAvailable())) console.warn('[agent-chat] Docker недоступен: режим агента работать не будет.');
   else {
-    sandbox.removeOrphans(new Set(conversations.list().map((c) => c.id))).catch(() => {});
+    sandbox.removeOrphans(new Set(conversations.allIds())).catch(() => {});
     sandbox.ensureImage((m) => console.log(`[sandbox] ${m}`)).catch((e) => console.error('[sandbox] образ:', e.message));
   }
   if (telegram.enabled()) telegram.start().catch((e) => console.error('[telegram]', e.message));

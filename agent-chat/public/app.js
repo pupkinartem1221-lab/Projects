@@ -192,7 +192,6 @@ async function initTelegram() {
   applyInsets();
   app.onEvent?.('safeAreaChanged', applyInsets);
   app.onEvent?.('contentSafeAreaChanged', applyInsets);
-  app.onEvent?.('themeChanged', applyTheme);
   app.BackButton?.onClick(() => backAction());
   if (!token) {
     try {
@@ -275,26 +274,38 @@ const state = {
 };
 
 // ====================== Тема ======================
+// Интерфейс всегда тёмный.
 function applyTheme() {
-  const pref = localStorage.getItem('theme') || 'system';
-  const tgDark = tg()?.colorScheme ? tg().colorScheme === 'dark' : null;
-  const sysDark = tgDark ?? matchMedia('(prefers-color-scheme: dark)').matches;
-  const dark = pref === 'dark' || (pref === 'system' && sysDark);
-  document.documentElement.dataset.theme = dark ? 'dark' : 'light';
-  $('#hljs-dark').disabled = !dark;
-  $('#hljs-light').disabled = dark;
-  const bg = dark ? '#0b0c10' : '#f6f7fb';
-  document.querySelector('meta[name="theme-color"]').setAttribute('content', bg);
-  try { tg()?.setHeaderColor?.(bg); tg()?.setBackgroundColor?.(bg); tg()?.setBottomBarColor?.(bg); } catch { /* старый клиент */ }
-  for (const b of $('#theme-switch').children) b.classList.toggle('active', b.dataset.theme === pref);
+  document.documentElement.dataset.theme = 'dark';
+  try { tg()?.setHeaderColor?.('#000000'); tg()?.setBackgroundColor?.('#000000'); tg()?.setBottomBarColor?.('#000000'); } catch { /* старый клиент */ }
 }
-matchMedia('(prefers-color-scheme: dark)').addEventListener('change', applyTheme);
 applyTheme();
-$('#theme-switch').addEventListener('click', (e) => {
-  const b = e.target.closest('button');
-  if (!b) return;
-  localStorage.setItem('theme', b.dataset.theme);
-  applyTheme();
+
+// ====================== Экран без масштабирования ======================
+// Высота приложения = видимая область (клавиатура на телефоне не сдвигает страницу),
+// жесты масштабирования отключены.
+function fitViewport() {
+  const vv = window.visualViewport;
+  const hgt = vv ? vv.height : innerHeight;
+  document.documentElement.style.setProperty('--app-h', `${Math.round(hgt)}px`);
+  if (window.scrollY || window.scrollX) window.scrollTo(0, 0);
+}
+fitViewport();
+window.visualViewport?.addEventListener('resize', fitViewport);
+window.visualViewport?.addEventListener('scroll', fitViewport);
+addEventListener('resize', fitViewport);
+addEventListener('orientationchange', () => setTimeout(fitViewport, 300));
+for (const ev of ['gesturestart', 'gesturechange', 'gestureend']) document.addEventListener(ev, (e) => e.preventDefault(), { passive: false });
+document.addEventListener('touchmove', (e) => { if (e.touches.length > 1) e.preventDefault(); }, { passive: false });
+let lastTouchEnd = 0;
+document.addEventListener('touchend', (e) => {
+  const now = Date.now();
+  if (now - lastTouchEnd < 300 && !e.target.closest('input, textarea')) e.preventDefault();
+  lastTouchEnd = now;
+}, { passive: false });
+document.addEventListener('wheel', (e) => { if (e.ctrlKey) e.preventDefault(); }, { passive: false });
+document.addEventListener('keydown', (e) => {
+  if ((e.ctrlKey || e.metaKey) && ['+', '-', '=', '0'].includes(e.key)) e.preventDefault();
 });
 
 // ====================== Вход ======================
@@ -463,7 +474,7 @@ async function renameConv(c) {
   if (t && t.trim()) patchConv(c.id, { title: t.trim() });
 }
 async function deleteConv(c) {
-  const ok = await confirmModal('Удалить чат?', `«${c.title}» и все файлы его песочницы будут удалены безвозвратно.`, 'Удалить', 'Отмена', true);
+  const ok = await confirmModal('Удалить чат?', `«${c.title}» и все его файлы будут удалены безвозвратно.`, 'Удалить', 'Отмена', true);
   if (!ok) return;
   try {
     await api(`/conversations/${c.id}`, { method: 'DELETE' });
@@ -508,10 +519,7 @@ function renderHeader() {
   $('#btn-files').classList.toggle('hidden', !agent);
   $('#btn-files').classList.toggle('on', state.filesOpen && agent && !!state.current);
   $('#files-panel').classList.toggle('hidden', !(state.filesOpen && agent && state.current));
-  $('#input').placeholder = agent ? 'Опишите задачу для агента…' : 'Напишите сообщение…';
-  $('#composer-hint').textContent = agent
-    ? 'Агент работает в изолированной песочнице · Shift+Enter — новая строка'
-    : 'Обычный диалог без песочницы · Shift+Enter — новая строка';
+  $('#input').placeholder = agent ? 'Опишите задачу…' : 'Напишите сообщение…';
   syncBackButton();
 }
 
@@ -1056,15 +1064,15 @@ function stickToBottom() {
 function welcome() {
   const agent = currentMode() === 'agent';
   const items = agent ? [
-    ['i-chart', 'Анализ данных', 'Сгенерируй тестовый CSV с продажами за год, проанализируй его в pandas и построй график выручки по месяцам в PNG'],
-    ['i-globe', 'Сбор данных', 'Скачай главную страницу news.ycombinator.com, вытащи 10 заголовков со ссылками и сохрани в JSON'],
-    ['i-flask', 'Проект с тестами', 'Создай Python-пакет с функцией проверки ИНН и pytest-тестами, запусти тесты'],
-    ['i-terminal', 'Утилита', 'Напиши CLI на Python, который переименовывает фото по дате съёмки из EXIF, и покажи пример'],
+    ['i-chart', 'Анализ данных', 'График продаж из CSV', 'Сгенерируй тестовый CSV с продажами за год, проанализируй его в pandas и построй график выручки по месяцам в PNG'],
+    ['i-globe', 'Сбор данных', 'Заголовки новостей в JSON', 'Скачай главную страницу news.ycombinator.com, вытащи 10 заголовков со ссылками и сохрани в JSON'],
+    ['i-flask', 'Код с тестами', 'Проверка ИНН на Python', 'Создай Python-пакет с функцией проверки ИНН и pytest-тестами, запусти тесты'],
+    ['i-terminal', 'Утилита', 'Переименование фото', 'Напиши CLI на Python, который переименовывает фото по дате съёмки из EXIF, и покажи пример'],
   ] : [
-    ['i-pencil', 'Текст', 'Напиши вежливое письмо клиенту о переносе сроков проекта на неделю'],
-    ['i-bulb', 'Объяснение', 'Объясни простыми словами, как работает HTTPS'],
-    ['i-spark', 'Идеи', 'Предложи 10 идей для пет-проекта на Python'],
-    ['i-type', 'Перевод', 'Переведи на английский: «Мы рады сообщить о запуске нового продукта»'],
+    ['i-pencil', 'Письмо', 'Перенос сроков проекта', 'Напиши вежливое письмо клиенту о переносе сроков проекта на неделю'],
+    ['i-bulb', 'Объяснение', 'Как работает HTTPS', 'Объясни простыми словами, как работает HTTPS'],
+    ['i-spark', 'Идеи', 'Пет-проекты на Python', 'Предложи 10 идей для пет-проекта на Python'],
+    ['i-type', 'Перевод', 'На английский', 'Переведи на английский: «Мы рады сообщить о запуске нового продукта»'],
   ];
   const orbit = document.createElementNS(SVG, 'svg');
   orbit.setAttribute('class', 'orbit');
@@ -1075,9 +1083,10 @@ function welcome() {
   return h('div', { class: 'welcome' },
     h('div', { class: 'orb' }, orbit, logoMark()),
     h('h1', {}, agent ? 'Чем ' : 'О чём ', h('span', { class: 'grad', text: agent ? 'займёмся' : 'поговорим' }), '?'),
-    h('p', { text: agent ? 'Агент работает на собственном Linux-компьютере: пишет и запускает код, работает с файлами, ставит пакеты и проверяет результат.' : 'Обычный диалог с моделью, без доступа к песочнице.' }),
-    h('div', { class: 'suggestions' }, items.map(([ic, t, p]) => h('div', { class: 'suggestion', onclick: () => { $('#input').value = p; autosize(); $('#input').focus(); } },
-      h('div', { class: 's-icon' }, icon(ic)), h('div', {}, h('b', { text: t }), h('span', { text: p }))))));
+    h('div', { class: 'tiles' }, items.map(([ic, t, sub, p], i) => h('button', {
+      class: 'tile', style: null, dataset: { i: String(i) },
+      onclick: () => { $('#input').value = p; autosize(); $('#input').focus(); },
+    }, h('span', { class: 'tile-icon' }, icon(ic)), h('span', { class: 'tile-text' }, h('b', { text: t }), h('span', { text: sub })), icon('i-arrow-up', 'tile-go')))));
 }
 
 function showImage(src) {
@@ -1571,7 +1580,7 @@ async function loadFiles(dir) {
       h('span', { class: 'ficon' }, icon('i-chevron-left')), h('span', { class: 'fname', text: 'Назад' })));
   }
   if (!d.items.length) {
-    list.append(h('div', { class: 'files-empty' }, h('div', { class: 'big' }, icon('i-folder')), 'Папка пуста. Агент будет сохранять сюда результаты.'));
+    list.append(h('div', { class: 'files-empty' }, h('div', { class: 'big' }, icon('i-folder')), 'Папка пуста'));
   }
   const conv = state.current.id;
   for (const f of d.items) {
@@ -1622,7 +1631,7 @@ function settingsForm(s, { withModeModel = false, mode, model } = {}) {
   const field = (label, input, hint) => h('div', { class: 'field' }, h('label', { text: label }), input, hint ? h('div', { class: 'hint', text: hint }) : null);
   const nodes = [];
   if (withModeModel) {
-    f.mode = h('select', {}, h('option', { value: 'agent', text: 'Агент с песочницей' }), h('option', { value: 'chat', text: 'Обычный чат' }));
+    f.mode = h('select', {}, h('option', { value: 'agent', text: 'Агент' }), h('option', { value: 'chat', text: 'Чат' }));
     f.mode.value = mode;
     f.model = h('select', {}, state.models.map((m) => h('option', { value: m.id, text: m.id })));
     if (model && ![...f.model.options].some((o) => o.value === model)) f.model.append(h('option', { value: model, text: model }));
@@ -1630,7 +1639,7 @@ function settingsForm(s, { withModeModel = false, mode, model } = {}) {
     nodes.push(field('Режим новых чатов', f.mode), field('Модель новых чатов', f.model));
   }
   f.system = h('textarea', { placeholder: 'Например: «Отвечай кратко», «Я разработчик на Go», «Пиши комментарии в коде на русском»' }, s.system_prompt || '');
-  nodes.push(field('Дополнительные инструкции', f.system, 'Добавляются к системному промпту этого чата.'));
+  nodes.push(field('Дополнительные инструкции', f.system));
 
   f.tempDefault = h('input', { type: 'checkbox' });
   f.tempDefault.checked = s.temperature === null;
@@ -1638,19 +1647,19 @@ function settingsForm(s, { withModeModel = false, mode, model } = {}) {
   const tempVal = h('span', { class: 'range-val' });
   const syncTemp = () => { f.temp.disabled = f.tempDefault.checked; tempVal.textContent = f.tempDefault.checked ? 'авто' : Number(f.temp.value).toFixed(2); };
   f.temp.oninput = syncTemp; f.tempDefault.onchange = syncTemp; syncTemp();
-  nodes.push(field('Температура', h('div', { class: 'inline' }, toggle(f.tempDefault, 'Авто'), f.temp, tempVal), 'Ниже — точнее и предсказуемее, выше — креативнее.'));
+  nodes.push(field('Температура', h('div', { class: 'inline' }, toggle(f.tempDefault, 'Авто'), f.temp, tempVal)));
 
   f.effort = h('select', {}, [['default', 'По умолчанию модели'], ['none', 'Выключено (быстрее)'], ['low', 'Низкая'], ['medium', 'Средняя'], ['high', 'Высокая'], ['max', 'Максимальная']]
     .map(([v, t]) => h('option', { value: v, text: t })));
   f.effort.value = s.reasoning_effort;
-  nodes.push(field('Глубина размышлений', f.effort, 'Размышления оплачиваются как выходные токены.'));
+  nodes.push(field('Глубина размышлений', f.effort));
 
   f.maxTokens = h('input', { type: 'number', min: 256, max: 128000, step: 256, value: s.max_tokens });
   nodes.push(field('Максимум токенов в ответе', f.maxTokens));
 
   f.network = h('input', { type: 'checkbox' });
   f.network.checked = !!s.network;
-  nodes.push(field('Песочница', toggle(f.network, 'Доступ в интернет (pip, apt, curl)'), 'При изменении контейнер пересоздаётся, файлы в /workspace сохраняются.'));
+  nodes.push(field('Интернет', toggle(f.network, 'Доступ в интернет')));
 
   f.steps = h('input', { type: 'number', min: 1, max: 500, value: s.max_steps });
   nodes.push(field('Максимум шагов агента за один ответ', f.steps));
@@ -1729,7 +1738,6 @@ async function openMemory() {
   };
   input.addEventListener('keydown', (e) => { if (e.key === 'Enter') add(); });
   openModal('Долговременная память', [
-    h('p', { class: 'muted', text: 'Эти факты модель видит во всех чатах. Агент сам добавляет сюда важное, а вы можете редактировать записи. Не храните здесь пароли.' }),
     rows.length ? h('div', {}, rows) : h('div', { class: 'files-empty' }, h('div', { class: 'big' }, icon('i-memory')), 'Память пуста'),
     h('div', { class: 'mem-add' }, input, h('button', { class: 'btn primary', onclick: add }, icon('i-plus'), 'Добавить')),
   ]);

@@ -58,8 +58,10 @@ export const config = {
 
   telegram: {
     token: (process.env.TELEGRAM_BOT_TOKEN || '').trim(),
-    // Кому разрешено пользоваться ботом без пароля: id через запятую.
-    allowed: `${process.env.TELEGRAM_ALLOWED_USERS || ''},${process.env.TELEGRAM_CHAT_ID || ''}`
+    // Telegram-аккаунт владельца: видит те же чаты, что и вход по паролю.
+    ownerId: /^\d{1,20}$/.test((process.env.TELEGRAM_CHAT_ID || '').trim()) ? process.env.TELEGRAM_CHAT_ID.trim() : '',
+    // Другие пользователи с отдельными учётными записями: id через запятую.
+    allowed: (process.env.TELEGRAM_ALLOWED_USERS || '')
       .split(',').map((s) => s.trim()).filter((s) => /^\d{1,20}$/.test(s)),
     apiBase: (process.env.TELEGRAM_API_BASE || 'https://api.telegram.org').replace(/\/+$/, ''),
   },

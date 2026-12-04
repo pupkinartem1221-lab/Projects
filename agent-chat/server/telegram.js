@@ -3,7 +3,7 @@
 import crypto from 'node:crypto';
 import path from 'node:path';
 import { config } from './config.js';
-import { conversations, messages, memories, settings as store } from './store.js';
+import { conversations, messages, memories, settings as store, sessions, OWNER } from './store.js';
 import { sanitizeSettings, subscribe, activeRun, stopRun } from './agent.js';
 import { listModels } from './munito.js';
 import * as sandbox from './sandbox.js';
@@ -66,32 +66,78 @@ export function verifyInitData(initData) {
   let user;
   try { user = JSON.parse(params.get('user') || 'null'); } catch { user = null; }
   if (!user?.id) return { ok: false, error: 'Нет пользователя Telegram' };
-  if (!isAllowed(user.id)) return { ok: false, error: 'Доступ закрыт. Сначала войдите в боте командой /login' };
-  return { ok: true, user };
+  const userId = userIdFor(user.id);
+  if (!userId) return { ok: false, error: 'Доступ закрыт. Попросите у владельца приглашение в бота.' };
+  return { ok: true, user, userId };
 }
 
 // ====================== Пользователи ======================
-function allowedSet() {
-  return new Set([...T.allowed, ...(store.get('tg_users', []) || []).map(String)]);
+// Владелец сервиса: TELEGRAM_CHAT_ID и те, кто ввёл пароль (/login). Он видит те же
+// чаты, что и в браузере. Остальные разрешённые пользователи (TELEGRAM_ALLOWED_USERS
+// или приглашённые через /invite) получают отдельную учётную запись 'tg:<id>':
+// свои чаты, песочницы, память и настройки, без доступа к чужим.
+const strSet = (key) => new Set((store.get(key, []) || []).map(String));
+const saveSet = (key, set) => store.set(key, [...set]);
+
+function ownerTgIds() { return new Set([...(config.telegram.ownerId ? [config.telegram.ownerId] : []), ...strSet('tg_owner_links')]); }
+function memberTgIds() { return new Set([...T.allowed, ...strSet('tg_members')]); }
+
+/** id пользователя сервиса для Telegram-аккаунта или null, если доступа нет. */
+export function userIdFor(tgId) {
+  const id = String(tgId);
+  if (!/^\d{1,20}$/.test(id)) return null;
+  if (ownerTgIds().has(id)) return OWNER;
+  if (memberTgIds().has(id)) return `tg:${id}`;
+  return null;
 }
-export function isAllowed(id) { return allowedSet().has(String(id)); }
-function allowUser(id) {
-  const list = new Set((store.get('tg_users', []) || []).map(String));
-  list.add(String(id));
-  store.set('tg_users', [...list]);
+export const isAllowed = (tgId) => !!userIdFor(tgId);
+const isOwnerTg = (tgId) => userIdFor(tgId) === OWNER;
+
+function linkOwner(tgId) { const s = strSet('tg_owner_links'); s.add(String(tgId)); saveSet('tg_owner_links', s); }
+function addMember(tgId, name) {
+  const s = strSet('tg_members'); s.add(String(tgId)); saveSet('tg_members', s);
+  const names = store.get('tg_names', {}) || {};
+  names[String(tgId)] = String(name || '').slice(0, 64);
+  store.set('tg_names', names);
 }
-function revokeUser(id) {
-  store.set('tg_users', (store.get('tg_users', []) || []).map(String).filter((x) => x !== String(id)));
+function revoke(tgId) {
+  const id = String(tgId);
+  const o = strSet('tg_owner_links'); o.delete(id); saveSet('tg_owner_links', o);
+  const m = strSet('tg_members'); m.delete(id); saveSet('tg_members', m);
+  sessions.deleteForUser(`tg:${id}`); // Mini App этого пользователя сразу теряет доступ
 }
+
+// Одноразовые приглашения: /invite создаёт ссылку t.me/<бот>?start=<код> на 7 дней.
+function createInvite() {
+  const code = crypto.randomBytes(12).toString('base64url');
+  const inv = store.get('tg_invites', {}) || {};
+  const now = Date.now();
+  for (const [k, v] of Object.entries(inv)) if (v < now) delete inv[k];
+  inv[code] = now + 7 * 86400000;
+  store.set('tg_invites', inv);
+  return code;
+}
+function useInvite(code) {
+  const inv = store.get('tg_invites', {}) || {};
+  const exp = inv[code];
+  if (!exp) return false;
+  delete inv[code];
+  store.set('tg_invites', inv);
+  return exp > Date.now();
+}
+
 const userState = (id) => store.get(`tg:${id}`, {}) || {};
 const setUserState = (id, patch) => store.set(`tg:${id}`, { ...userState(id), ...patch });
 
-function currentConv(uid, { create = true } = {}) {
-  const st = userState(uid);
-  let c = st.conv ? conversations.get(st.conv) : null;
+/** Текущий чат пользователя Telegram — только из его собственных чатов. */
+function currentConv(tgId, { create = true } = {}) {
+  const owner = userIdFor(tgId);
+  if (!owner) return null;
+  const st = userState(tgId);
+  let c = st.conv ? conversations.getOwned(st.conv, owner) : null;
   if (!c && create) {
-    c = createConversation({});
-    setUserState(uid, { conv: c.id });
+    c = createConversation(owner, {});
+    setUserState(tgId, { conv: c.id });
   }
   return c;
 }
@@ -288,7 +334,7 @@ class LiveReply {
 
   status() {
     if (this.done) return '';
-    return { start: 'Начинаю…', thinking: 'Думает…', writing: 'Пишет…', tool: 'Работает в песочнице…' }[this.phase] || '';
+    return { start: 'Начинаю…', thinking: 'Думает…', writing: 'Пишет…', tool: 'Выполняет…' }[this.phase] || '';
   }
 
   schedule() {
@@ -380,20 +426,22 @@ function streamRun(chatId, conv, run, replyTo) {
 
 // ====================== Команды ======================
 const HELP = [
-  '<b>Агент-чат</b>',
+  '<b>Агент</b>',
   '',
-  'Пишите задачу обычным сообщением: агент выполнит её в своей Linux-песочнице и покажет ход работы. Можно присылать файлы и фото.',
+  'Напишите сообщение, чтобы начать. Можно присылать файлы и фото.',
   '',
   '/new — новый чат',
   '/chats — список чатов',
   '/mode — режим: агент или обычный чат',
   '/model — выбрать модель',
-  '/files — файлы песочницы',
+  '/files — файлы',
   '/get <i>путь</i> — прислать файл',
   '/stop — остановить ответ',
   '/retry — ответить заново',
   '/memory — долговременная память',
   '/app — открыть приложение',
+  '/invite — пригласить пользователя (владелец)',
+  '/users — пользователи (владелец)',
   '/logout — выйти',
 ].join('\n');
 
@@ -462,7 +510,7 @@ async function chooseModel(chatId, uid) {
 }
 
 async function chooseChat(chatId, uid) {
-  const list = conversations.list().slice(0, 10);
+  const list = conversations.list(userIdFor(uid)).slice(0, 10);
   if (!list.length) return send(chatId, 'Чатов пока нет. Просто напишите сообщение.');
   const cur = userState(uid).conv;
   const rows = list.map((c) => [{ text: `${c.id === cur ? '● ' : ''}${c.title}`.slice(0, 60), callback_data: `c:${c.id}` }]);
@@ -472,8 +520,8 @@ async function chooseChat(chatId, uid) {
 
 function modeKeyboard(c) {
   return { inline_keyboard: [[
-    { text: `${c.mode === 'agent' ? '● ' : ''}Агент с песочницей`, callback_data: 'm:agent' },
-    { text: `${c.mode === 'chat' ? '● ' : ''}Обычный чат`, callback_data: 'm:chat' },
+    { text: `${c.mode === 'agent' ? '● ' : ''}Агент`, callback_data: 'm:agent' },
+    { text: `${c.mode === 'chat' ? '● ' : ''}Чат`, callback_data: 'm:chat' },
   ]] };
 }
 
@@ -484,7 +532,7 @@ function startRunFor(chatId, uid, fn, replyTo) {
   }
   try {
     const run = fn(c);
-    streamRun(chatId, conversations.get(c.id), run, replyTo);
+    streamRun(chatId, conversations.getOwned(c.id, userIdFor(uid)), run, replyTo);
   } catch (e) {
     return send(chatId, esc(e.message));
   }
@@ -517,11 +565,16 @@ async function onMessage(msg) {
     if (wait) return send(chatId, `Слишком много попыток. Подождите ${Math.ceil(wait / 60)} мин.`);
     if (!passwordMatches(arg)) { recordLoginFailure(fake); return send(chatId, 'Неверный пароль.'); }
     recordLoginSuccess(fake);
-    allowUser(uid);
+    linkOwner(uid);
     return send(chatId, `Готово, доступ открыт.\n\n${HELP}`, { reply_markup: appButton() });
   }
+  if (!isAllowed(uid) && cmd === '/start' && /^[\w-]{10,40}$/.test(arg)) {
+    if (!useInvite(arg)) return send(chatId, 'Приглашение недействительно или уже использовано.');
+    addMember(uid, [msg.from.first_name, msg.from.last_name].filter(Boolean).join(' ') || msg.from.username);
+    return send(chatId, `Добро пожаловать!\n\n${HELP}`, { reply_markup: appButton() });
+  }
   if (!isAllowed(uid)) {
-    return send(chatId, 'Это приватный бот. Чтобы войти, отправьте:\n<code>/login ваш_пароль</code>\n\nСообщение с паролем бот сразу удалит.');
+    return send(chatId, 'Это приватный бот. Доступ — по приглашению владельца.');
   }
 
   switch (cmd) {
@@ -530,15 +583,30 @@ async function onMessage(msg) {
     case '/app':
       return publicUrl() ? send(chatId, 'Приложение откроется прямо в Telegram.', { reply_markup: appButton(userState(uid).conv) }) : send(chatId, 'Публичный адрес ещё не готов.');
     case '/logout':
-      revokeUser(uid);
+      revoke(uid);
       setUserState(uid, { conv: null });
-      return send(chatId, 'Вы вышли. Чтобы вернуться: /login пароль');
+      return send(chatId, 'Вы вышли. Чтобы вернуться, понадобится новое приглашение или пароль.');
+    case '/invite': {
+      if (!isOwnerTg(uid)) return send(chatId, 'Приглашать может только владелец.');
+      const link = `https://t.me/${me.username}?start=${createInvite()}`;
+      return send(chatId, `Одноразовое приглашение на 7 дней:\n${esc(link)}\n\nУ приглашённого будут свои чаты и память. Ваши данные ему недоступны.`);
+    }
+    case '/users': {
+      if (!isOwnerTg(uid)) return send(chatId, 'Список пользователей доступен только владельцу.');
+      const names = store.get('tg_names', {}) || {};
+      const ids = [...memberTgIds()];
+      if (!ids.length) return send(chatId, 'Других пользователей нет. Пригласить: /invite');
+      const fixed = new Set(T.allowed);
+      return send(chatId, '<b>Пользователи</b>', { reply_markup: { inline_keyboard: ids.map((id) => [
+        { text: `${names[id] || id}${fixed.has(id) ? ' (из настроек)' : ''} · отозвать`.slice(0, 60), callback_data: `rv:${id}` },
+      ]) } });
+    }
     case '/new': {
       const mode = /чат|chat/i.test(arg) ? 'chat' : /агент|agent/i.test(arg) ? 'agent' : undefined;
-      const c = createConversation({ mode });
+      const c = createConversation(userIdFor(uid), { mode });
       setUserState(uid, { conv: c.id });
       pending.delete(uid);
-      return send(chatId, `Новый чат · ${c.mode === 'agent' ? 'агент с песочницей' : 'обычный чат'} · <code>${esc(c.model)}</code>\nНапишите задачу.`, { reply_markup: modeKeyboard(c) });
+      return send(chatId, `Новый чат · ${c.mode === 'agent' ? 'агент' : 'чат'} · <code>${esc(c.model)}</code>`, { reply_markup: modeKeyboard(c) });
     }
     case '/chats': return chooseChat(chatId, uid);
     case '/mode': { const c = currentConv(uid); return send(chatId, 'Режим этого чата:', { reply_markup: modeKeyboard(c) }); }
@@ -553,7 +621,7 @@ async function onMessage(msg) {
     }
     case '/retry': return startRunFor(chatId, uid, (c) => regenerate(c.id));
     case '/memory': {
-      const list = memories.list();
+      const list = memories.list(userIdFor(uid));
       return send(chatId, list.length ? `<b>Память</b>\n${list.map((m) => `• ${esc(m.text)}`).join('\n')}`.slice(0, 4000) : 'Память пуста.');
     }
     default: break;
@@ -621,8 +689,15 @@ async function onCallback(q) {
     answer();
     return f.type === 'dir' ? showFiles(chatId, uid, f.path, q.message.message_id) : sendFile(chatId, uid, f.path);
   }
+  if (data.startsWith('rv:')) {
+    if (!isOwnerTg(uid)) return answer('Нет доступа');
+    const id = data.slice(3);
+    if (T.allowed.includes(id)) return answer('Этот пользователь задан в TELEGRAM_ALLOWED_USERS — уберите его оттуда');
+    revoke(id);
+    return answer('Доступ отозван');
+  }
   if (data.startsWith('c:')) {
-    const c = conversations.get(data.slice(2));
+    const c = conversations.getOwned(data.slice(2), userIdFor(uid));
     if (!c) return answer('Чат не найден');
     setUserState(uid, { conv: c.id });
     answer(`Открыт: ${c.title}`.slice(0, 190));
@@ -667,11 +742,11 @@ export async function start() {
   await call('setMyCommands', {
     commands: [
       ['new', 'Новый чат'], ['chats', 'Список чатов'], ['mode', 'Агент или обычный чат'], ['model', 'Выбрать модель'],
-      ['files', 'Файлы песочницы'], ['stop', 'Остановить ответ'], ['retry', 'Ответить заново'], ['memory', 'Память'],
+      ['files', 'Файлы'], ['stop', 'Остановить ответ'], ['retry', 'Ответить заново'], ['memory', 'Память'],
       ['app', 'Открыть приложение'], ['help', 'Помощь'],
     ].map(([command, description]) => ({ command, description })),
   }).catch(() => {});
-  await call('setMyDescription', { description: 'Личный ИИ-агент с собственным Linux-компьютером: пишет и запускает код, работает с файлами.' }).catch(() => {});
+  await call('setMyDescription', { description: 'Личный ИИ-агент.' }).catch(() => {});
   syncMenu();
   const menuTimer = setInterval(syncMenu, 20000);
   menuTimer.unref();

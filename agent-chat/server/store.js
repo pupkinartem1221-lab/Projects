@@ -49,6 +49,22 @@ CREATE TABLE IF NOT EXISTS sessions (
 );
 `);
 
+// ---------- Миграции: владелец данных ----------
+// Каждый чат, запись памяти и сессия принадлежат пользователю. 'owner' — владелец
+// сервиса (вход по паролю), 'tg:<id>' — пользователь Telegram.
+function addColumn(table, col, def) {
+  const cols = db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name);
+  if (!cols.includes(col)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${def}`);
+}
+addColumn('conversations', 'owner', "TEXT NOT NULL DEFAULT 'owner'");
+addColumn('memories', 'owner', "TEXT NOT NULL DEFAULT 'owner'");
+addColumn('sessions', 'user_id', "TEXT NOT NULL DEFAULT 'owner'");
+db.exec('CREATE INDEX IF NOT EXISTS idx_conv_owner ON conversations(owner, updated_at)');
+db.exec('CREATE INDEX IF NOT EXISTS idx_mem_owner ON memories(owner, id)');
+
+export const OWNER = 'owner';
+export const isUserId = (u) => u === OWNER || /^tg:\d{1,20}$/.test(String(u));
+
 const now = () => Date.now();
 const j = (v) => JSON.stringify(v ?? null);
 const pj = (s, d = null) => {
@@ -60,16 +76,16 @@ export const newId = () => crypto.randomBytes(12).toString('base64url');
 export const isId = (s) => typeof s === 'string' && /^[A-Za-z0-9_-]{16}$/.test(s);
 
 // ---------- Диалоги ----------
-const qConvList = db.prepare(`SELECT id, title, mode, model, pinned, created_at, updated_at
-  FROM conversations ORDER BY pinned DESC, updated_at DESC LIMIT 500`);
+const qConvList = db.prepare(`SELECT id, owner, title, mode, model, pinned, created_at, updated_at
+  FROM conversations WHERE owner = ? ORDER BY pinned DESC, updated_at DESC LIMIT 500`);
 const qConvGet = db.prepare('SELECT * FROM conversations WHERE id = ?');
-const qConvInsert = db.prepare(`INSERT INTO conversations (id, title, mode, model, settings, created_at, updated_at)
-  VALUES (?, ?, ?, ?, ?, ?, ?)`);
+const qConvInsert = db.prepare(`INSERT INTO conversations (id, owner, title, mode, model, settings, created_at, updated_at)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?)`);
 const qConvDelete = db.prepare('DELETE FROM conversations WHERE id = ?');
 const qConvTouch = db.prepare('UPDATE conversations SET updated_at = ? WHERE id = ?');
-const qSearch = db.prepare(`SELECT DISTINCT c.id, c.title, c.mode, c.model, c.pinned, c.created_at, c.updated_at
+const qSearch = db.prepare(`SELECT DISTINCT c.id, c.owner, c.title, c.mode, c.model, c.pinned, c.created_at, c.updated_at
   FROM conversations c LEFT JOIN messages m ON m.conv_id = c.id
-  WHERE c.title LIKE ? ESCAPE '\\' OR (m.role IN ('user','assistant') AND m.content LIKE ? ESCAPE '\\')
+  WHERE c.owner = ? AND (c.title LIKE ? ESCAPE '\\' OR (m.role IN ('user','assistant') AND m.content LIKE ? ESCAPE '\\'))
   ORDER BY c.updated_at DESC LIMIT 100`);
 
 function convRow(r) {
@@ -78,16 +94,25 @@ function convRow(r) {
 }
 
 export const conversations = {
-  list: () => qConvList.all().map(convRow),
-  search(q) {
+  list: (owner) => qConvList.all(String(owner)).map(convRow),
+  search(owner, q) {
     const like = '%' + String(q).replace(/[\\%_]/g, (m) => '\\' + m) + '%';
-    return qSearch.all(like, like).map(convRow);
+    return qSearch.all(String(owner), like, like).map(convRow);
   },
+  // Внутренний доступ (агент, сторож песочниц). Для запросов пользователя — getOwned.
   get: (id) => convRow(qConvGet.get(id)),
-  create({ title, mode, model, settings }) {
+  /** Чат, только если он принадлежит owner; иначе null — как будто его нет. */
+  getOwned(id, owner) {
+    const c = convRow(qConvGet.get(id));
+    return c && c.owner === String(owner) ? c : null;
+  },
+  count: (owner) => db.prepare('SELECT COUNT(*) n FROM conversations WHERE owner = ?').get(String(owner)).n,
+  allIds: () => db.prepare('SELECT id FROM conversations').all().map((r) => r.id),
+  create({ owner, title, mode, model, settings }) {
+    if (!isUserId(owner)) throw new Error('Неизвестный владелец чата');
     const id = newId();
     const t = now();
-    qConvInsert.run(id, title || 'Новый чат', mode, model, j(settings || {}), t, t);
+    qConvInsert.run(id, owner, title || 'Новый чат', mode, model, j(settings || {}), t, t);
     return conversations.get(id);
   },
   update(id, patch) {
@@ -154,14 +179,14 @@ export const messages = {
 
 // ---------- Память ----------
 export const memories = {
-  list: () => db.prepare('SELECT id, text, created_at FROM memories ORDER BY id').all(),
-  add(text) {
-    const r = db.prepare('INSERT INTO memories (text, created_at) VALUES (?, ?)').run(text, now());
+  list: (owner) => db.prepare('SELECT id, text, created_at FROM memories WHERE owner = ? ORDER BY id').all(String(owner)),
+  add(owner, text) {
+    const r = db.prepare('INSERT INTO memories (owner, text, created_at) VALUES (?, ?, ?)').run(String(owner), text, now());
     return Number(r.lastInsertRowid);
   },
-  update: (id, text) => db.prepare('UPDATE memories SET text = ? WHERE id = ?').run(text, id).changes > 0,
-  delete: (id) => db.prepare('DELETE FROM memories WHERE id = ?').run(id).changes > 0,
-  count: () => db.prepare('SELECT COUNT(*) n FROM memories').get().n,
+  update: (owner, id, text) => db.prepare('UPDATE memories SET text = ? WHERE id = ? AND owner = ?').run(text, id, String(owner)).changes > 0,
+  delete: (owner, id) => db.prepare('DELETE FROM memories WHERE id = ? AND owner = ?').run(id, String(owner)).changes > 0,
+  count: (owner) => db.prepare('SELECT COUNT(*) n FROM memories WHERE owner = ?').get(String(owner)).n,
 };
 
 // ---------- Глобальные настройки ----------
@@ -179,20 +204,22 @@ export const settings = {
 // ---------- Сессии ----------
 const hashToken = (t) => crypto.createHash('sha256').update(t).digest('hex');
 export const sessions = {
-  create(userAgent) {
+  create(userAgent, userId = OWNER) {
+    if (!isUserId(userId)) throw new Error('Неизвестный пользователь');
     const token = crypto.randomBytes(32).toString('base64url');
     const t = now();
-    db.prepare('INSERT INTO sessions (token_hash, created_at, expires_at, user_agent) VALUES (?, ?, ?, ?)')
-      .run(hashToken(token), t, t + config.sessionDays * 86400000, String(userAgent || '').slice(0, 200));
+    db.prepare('INSERT INTO sessions (token_hash, created_at, expires_at, user_agent, user_id) VALUES (?, ?, ?, ?, ?)')
+      .run(hashToken(token), t, t + config.sessionDays * 86400000, String(userAgent || '').slice(0, 200), userId);
     return token;
   },
-  valid(token) {
-    if (typeof token !== 'string' || token.length < 20 || token.length > 100) return false;
-    const r = db.prepare('SELECT expires_at FROM sessions WHERE token_hash = ?').get(hashToken(token));
-    return !!r && r.expires_at > now();
+  /** id пользователя сессии или null. */
+  userOf(token) {
+    if (typeof token !== 'string' || token.length < 20 || token.length > 100) return null;
+    const r = db.prepare('SELECT expires_at, user_id FROM sessions WHERE token_hash = ?').get(hashToken(token));
+    return r && r.expires_at > now() ? r.user_id : null;
   },
   delete: (token) => db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(hashToken(String(token))),
-  deleteAll: () => db.prepare('DELETE FROM sessions').run(),
+  deleteForUser: (userId) => db.prepare('DELETE FROM sessions WHERE user_id = ?').run(String(userId)),
   purgeExpired: () => db.prepare('DELETE FROM sessions WHERE expires_at < ?').run(now()),
 };
 
