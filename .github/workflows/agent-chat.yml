@@ -208,4 +208,9 @@ jobs:
 
       - name: Журнал сервера
         if: always()
-        run: tail -n 200 /tmp/agent-chat.log 2>/dev/null || true
+        # Репозиторий публичный: журнал запуска видят все. Показываем только служебные строки
+        # без идентификаторов чатов и пользователей.
+        run: |
+          [ -f /tmp/agent-chat.log ] || exit 0
+          grep -E '^\[(agent-chat|config)\]|^\[telegram\] бот ' /tmp/agent-chat.log | tail -n 50 || true
+          echo "Ошибок в журнале: $(grep -cE '^\[(error|telegram|sandbox)\]' /tmp/agent-chat.log || true)"
