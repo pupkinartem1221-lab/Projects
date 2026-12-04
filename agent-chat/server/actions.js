@@ -1,7 +1,7 @@
 // Общие действия с чатами: их используют и HTTP API, и Telegram-бот.
 import fs from 'node:fs';
 import { config } from './config.js';
-import { conversations, messages, settings as globalSettings, OWNER } from './store.js';
+import { conversations, messages, userSettings, OWNER } from './store.js';
 import { sanitizeSettings, startRun as rawStartRun, activeRun, activeRunsOf } from './agent.js';
 
 export const MODEL_RE = /^[A-Za-z0-9._\-/@:]{1,120}$/;
@@ -14,12 +14,11 @@ const httpError = (message, status) => Object.assign(new Error(message), { statu
 const MAX_CONVS = 300;
 const MAX_PARALLEL = 2;
 
-const defaultsKey = (owner) => (owner === OWNER ? 'defaults' : `defaults:${owner}`);
-
-export function saveDefaults(owner, value) { globalSettings.set(defaultsKey(owner), value); }
+// Настройки по умолчанию хранятся в базе самого пользователя.
+export function saveDefaults(owner, value) { userSettings.set(owner, 'defaults', value); }
 
 export function defaults(owner) {
-  const d = globalSettings.get(defaultsKey(owner), {}) || {};
+  const d = userSettings.get(owner, 'defaults', {}) || {};
   return {
     mode: MODES.has(d.mode) ? d.mode : 'agent',
     model: typeof d.model === 'string' && MODEL_RE.test(d.model) ? d.model : config.defaultModel,

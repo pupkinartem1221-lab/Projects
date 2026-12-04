@@ -1,14 +1,73 @@
 import { DatabaseSync } from 'node:sqlite';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import { config } from './config.js';
 
-const db = new DatabaseSync(config.dbPath);
-db.exec(`
+// Хранение данных.
+//
+// Общая база (agent-chat.db) — только служебное: сессии входа, настройки сервиса
+// и указатель «чат → владелец». Всё, что принадлежит пользователю (чаты,
+// сообщения, память, личные настройки), лежит в его собственном файле
+// data/users/<id>.db. Запросы одного пользователя физически не могут прочитать
+// чужой файл, а удаление пользователя — это удаление одного файла.
+
+const PRAGMAS = `
 PRAGMA journal_mode = WAL;
 PRAGMA synchronous = NORMAL;
 PRAGMA foreign_keys = ON;
 PRAGMA busy_timeout = 5000;
+`;
 
+const db = new DatabaseSync(config.dbPath);
+db.exec(`${PRAGMAS}
+CREATE TABLE IF NOT EXISTS settings (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sessions (
+  token_hash TEXT PRIMARY KEY,
+  created_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL,
+  user_agent TEXT
+);
+CREATE TABLE IF NOT EXISTS conv_index (
+  id TEXT PRIMARY KEY,
+  owner TEXT NOT NULL
+);
+`);
+try { fs.chmodSync(config.dbPath, 0o600); } catch { /* ignore */ }
+
+function columns(d, table) {
+  return d.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name);
+}
+if (!columns(db, 'sessions').includes('user_id')) db.exec("ALTER TABLE sessions ADD COLUMN user_id TEXT NOT NULL DEFAULT 'owner'");
+
+export const OWNER = 'owner';
+export const isUserId = (u) => u === OWNER || /^tg:\d{1,20}$/.test(String(u));
+
+const now = () => Date.now();
+const j = (v) => JSON.stringify(v ?? null);
+const pj = (s, d = null) => {
+  if (s == null) return d;
+  try { return JSON.parse(s); } catch { return d; }
+};
+
+export const newId = () => crypto.randomBytes(12).toString('base64url');
+export const isId = (s) => typeof s === 'string' && /^[A-Za-z0-9_-]{16}$/.test(s);
+
+// ---------- Базы пользователей ----------
+export const usersDir = path.join(config.dataDir, 'users');
+fs.mkdirSync(usersDir, { recursive: true, mode: 0o700 });
+
+// 'owner' → owner.db, 'tg:123' → tg-123.db. Имя строится только из проверенного id.
+const fileOf = (owner) => path.join(usersDir, `${String(owner).replace(':', '-')}.db`);
+const ownerOfFile = (f) => {
+  const m = /^(owner|tg-\d{1,20})\.db$/.exec(f);
+  return m ? m[1].replace('-', ':') : null;
+};
+
+const USER_SCHEMA = `
 CREATE TABLE IF NOT EXISTS conversations (
   id TEXT PRIMARY KEY,
   title TEXT NOT NULL DEFAULT 'Новый чат',
@@ -19,6 +78,7 @@ CREATE TABLE IF NOT EXISTS conversations (
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );
+CREATE INDEX IF NOT EXISTS idx_conv_updated ON conversations(pinned, updated_at);
 CREATE TABLE IF NOT EXISTS messages (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   conv_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
@@ -41,81 +101,205 @@ CREATE TABLE IF NOT EXISTS settings (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
 );
-CREATE TABLE IF NOT EXISTS sessions (
-  token_hash TEXT PRIMARY KEY,
-  created_at INTEGER NOT NULL,
-  expires_at INTEGER NOT NULL,
-  user_agent TEXT
-);
-`);
+`;
 
-// ---------- Миграции: владелец данных ----------
-// Каждый чат, запись памяти и сессия принадлежат пользователю. 'owner' — владелец
-// сервиса (вход по паролю), 'tg:<id>' — пользователь Telegram.
-function addColumn(table, col, def) {
-  const cols = db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name);
-  if (!cols.includes(col)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${def}`);
+// Открытые базы: держим не больше MAX_OPEN, редко нужные закрываем.
+const MAX_OPEN = 64;
+const open = new Map(); // owner -> { db, q, used }
+
+function prep(d) {
+  const p = (sql) => d.prepare(sql);
+  return {
+    convList: p(`SELECT id, title, mode, model, pinned, created_at, updated_at
+      FROM conversations ORDER BY pinned DESC, updated_at DESC LIMIT 500`),
+    convGet: p('SELECT * FROM conversations WHERE id = ?'),
+    convInsert: p(`INSERT INTO conversations (id, title, mode, model, settings, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?)`),
+    convDelete: p('DELETE FROM conversations WHERE id = ?'),
+    convTouch: p('UPDATE conversations SET updated_at = ? WHERE id = ?'),
+    convCount: p('SELECT COUNT(*) n FROM conversations'),
+    convIds: p('SELECT id FROM conversations'),
+    search: p(`SELECT DISTINCT c.id, c.title, c.mode, c.model, c.pinned, c.created_at, c.updated_at
+      FROM conversations c LEFT JOIN messages m ON m.conv_id = c.id
+      WHERE c.title LIKE ? ESCAPE '\\' OR (m.role IN ('user','assistant') AND m.content LIKE ? ESCAPE '\\')
+      ORDER BY c.updated_at DESC LIMIT 100`),
+    msgList: p('SELECT * FROM messages WHERE conv_id = ? ORDER BY id'),
+    msgInsert: p(`INSERT INTO messages (conv_id, role, content, reasoning, tool_calls, tool_call_id, name, meta, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+    msgGet: p('SELECT * FROM messages WHERE id = ? AND conv_id = ?'),
+    msgDeleteFrom: p('DELETE FROM messages WHERE conv_id = ? AND id >= ?'),
+    msgUpdate: p('UPDATE messages SET content = ? WHERE id = ? AND conv_id = ?'),
+    memList: p('SELECT id, text, created_at FROM memories ORDER BY id'),
+    memAdd: p('INSERT INTO memories (text, created_at) VALUES (?, ?)'),
+    memUpdate: p('UPDATE memories SET text = ? WHERE id = ?'),
+    memDelete: p('DELETE FROM memories WHERE id = ?'),
+    memCount: p('SELECT COUNT(*) n FROM memories'),
+    setGet: p('SELECT value FROM settings WHERE key = ?'),
+    setPut: p('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'),
+  };
 }
-addColumn('conversations', 'owner', "TEXT NOT NULL DEFAULT 'owner'");
-addColumn('memories', 'owner', "TEXT NOT NULL DEFAULT 'owner'");
-addColumn('sessions', 'user_id', "TEXT NOT NULL DEFAULT 'owner'");
-db.exec('CREATE INDEX IF NOT EXISTS idx_conv_owner ON conversations(owner, updated_at)');
-db.exec('CREATE INDEX IF NOT EXISTS idx_mem_owner ON memories(owner, id)');
 
-export const OWNER = 'owner';
-export const isUserId = (u) => u === OWNER || /^tg:\d{1,20}$/.test(String(u));
+/** База пользователя (создаётся при первом обращении). */
+function udb(owner) {
+  owner = String(owner);
+  if (!isUserId(owner)) throw new Error('Неизвестный пользователь');
+  let h = open.get(owner);
+  if (!h) {
+    const file = fileOf(owner);
+    const fresh = !fs.existsSync(file);
+    const d = new DatabaseSync(file);
+    d.exec(PRAGMAS + USER_SCHEMA);
+    if (fresh) { try { fs.chmodSync(file, 0o600); } catch { /* ignore */ } }
+    h = { db: d, q: prep(d), used: 0 };
+    open.set(owner, h);
+    if (open.size > MAX_OPEN) {
+      const [old] = [...open.entries()].filter(([k]) => k !== owner).sort((a, b) => a[1].used - b[1].used)[0];
+      closeUser(old);
+    }
+  }
+  h.used = now();
+  return h;
+}
 
-const now = () => Date.now();
-const j = (v) => JSON.stringify(v ?? null);
-const pj = (s, d = null) => {
-  if (s == null) return d;
-  try { return JSON.parse(s); } catch { return d; }
-};
+function closeUser(owner) {
+  const h = open.get(owner);
+  if (!h) return;
+  open.delete(owner);
+  try { h.db.exec('PRAGMA wal_checkpoint(TRUNCATE)'); } catch { /* ignore */ }
+  try { h.db.close(); } catch { /* ignore */ }
+}
 
-export const newId = () => crypto.randomBytes(12).toString('base64url');
-export const isId = (s) => typeof s === 'string' && /^[A-Za-z0-9_-]{16}$/.test(s);
+function tx(d, fn) {
+  d.exec('BEGIN IMMEDIATE');
+  try { const r = fn(); d.exec('COMMIT'); return r; } catch (e) { try { d.exec('ROLLBACK'); } catch { /* ignore */ } throw e; }
+}
+
+// ---------- Указатель «чат → владелец» ----------
+const qIdxGet = db.prepare('SELECT owner FROM conv_index WHERE id = ?');
+const qIdxPut = db.prepare('INSERT INTO conv_index (id, owner) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET owner = excluded.owner');
+const qIdxDel = db.prepare('DELETE FROM conv_index WHERE id = ?');
+const ownerOfConv = (id) => (isId(id) ? qIdxGet.get(id)?.owner ?? null : null);
+
+// ---------- Переезд со старой общей базы ----------
+// Раньше всё лежало в одной базе с колонкой owner. Переносим каждого пользователя
+// в его файл; перенесённые строки удаляем из общей базы. Повторный запуск безопасен.
+function migrateLegacy() {
+  const tables = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map((r) => r.name));
+  if (!tables.has('conversations') && !tables.has('memories')) return;
+  const hasOwner = (t) => tables.has(t) && columns(db, t).includes('owner');
+  const owners = new Set();
+  if (tables.has('conversations')) {
+    for (const r of db.prepare(hasOwner('conversations') ? 'SELECT DISTINCT owner FROM conversations' : "SELECT 'owner' owner FROM conversations LIMIT 1").all()) owners.add(r.owner);
+  }
+  if (tables.has('memories')) {
+    for (const r of db.prepare(hasOwner('memories') ? 'SELECT DISTINCT owner FROM memories' : "SELECT 'owner' owner FROM memories LIMIT 1").all()) owners.add(r.owner);
+  }
+  let moved = 0;
+  for (const owner of owners) {
+    if (!isUserId(owner)) continue;
+    const { db: u } = udb(owner);
+    const where = (t) => (hasOwner(t) ? ' WHERE owner = ?' : '');
+    const args = (t) => (hasOwner(t) ? [owner] : []);
+    const convs = tables.has('conversations') ? db.prepare(`SELECT * FROM conversations${where('conversations')}`).all(...args('conversations')) : [];
+    const mems = tables.has('memories') ? db.prepare(`SELECT * FROM memories${where('memories')}`).all(...args('memories')) : [];
+    const insC = u.prepare(`INSERT OR IGNORE INTO conversations (id, title, mode, model, settings, pinned, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`);
+    const insM = u.prepare(`INSERT OR IGNORE INTO messages (id, conv_id, role, content, reasoning, tool_calls, tool_call_id, name, meta, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+    const insMem = u.prepare('INSERT OR IGNORE INTO memories (id, text, created_at) VALUES (?, ?, ?)');
+    const selMsgs = tables.has('messages') ? db.prepare('SELECT * FROM messages WHERE conv_id = ? ORDER BY id') : null;
+    tx(u, () => {
+      for (const c of convs) {
+        insC.run(c.id, c.title, c.mode, c.model, c.settings, c.pinned, c.created_at, c.updated_at);
+        for (const m of selMsgs ? selMsgs.all(c.id) : []) {
+          insM.run(m.id, m.conv_id, m.role, m.content, m.reasoning, m.tool_calls, m.tool_call_id, m.name, m.meta, m.created_at);
+        }
+      }
+      for (const m of mems) insMem.run(m.id, m.text, m.created_at);
+      // Личные настройки по умолчанию тоже переезжают.
+      const key = owner === OWNER ? 'defaults' : `defaults:${owner}`;
+      const d = db.prepare('SELECT value FROM settings WHERE key = ?').get(key);
+      if (d) u.prepare('INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)').run('defaults', d.value);
+    });
+    // Только после успешной записи в файл пользователя — убираем из общей базы.
+    tx(db, () => {
+      for (const c of convs) {
+        qIdxPut.run(c.id, owner);
+        if (selMsgs) db.prepare('DELETE FROM messages WHERE conv_id = ?').run(c.id);
+        db.prepare('DELETE FROM conversations WHERE id = ?').run(c.id);
+      }
+      for (const m of mems) db.prepare('DELETE FROM memories WHERE id = ?').run(m.id);
+      db.prepare('DELETE FROM settings WHERE key = ?').run(owner === OWNER ? 'defaults' : `defaults:${owner}`);
+    });
+    moved += convs.length + mems.length;
+  }
+  const left = (t) => (tables.has(t) ? db.prepare(`SELECT COUNT(*) n FROM ${t}`).get().n : 0);
+  if (!left('conversations') && !left('memories') && !left('messages')) {
+    db.exec('DROP TABLE IF EXISTS messages; DROP TABLE IF EXISTS conversations; DROP TABLE IF EXISTS memories;');
+    db.exec('VACUUM'); // старые данные не должны оставаться в свободных страницах общего файла
+  }
+  if (moved) console.log(`[agent-chat] данные разнесены по базам пользователей: ${owners.size} польз.`);
+}
+
+// Указатель восстанавливается из файлов пользователей (например, после восстановления из бэкапа).
+function rebuildIndex() {
+  const seen = new Set();
+  for (const f of fs.readdirSync(usersDir)) {
+    const owner = ownerOfFile(f);
+    if (!owner) continue;
+    const { q } = udb(owner);
+    tx(db, () => {
+      for (const { id } of q.convIds.all()) { qIdxPut.run(id, owner); seen.add(id); }
+    });
+  }
+  for (const { id } of db.prepare('SELECT id FROM conv_index').all()) if (!seen.has(id)) qIdxDel.run(id);
+  for (const k of [...open.keys()]) closeUser(k);
+}
+
+migrateLegacy();
+rebuildIndex();
 
 // ---------- Диалоги ----------
-const qConvList = db.prepare(`SELECT id, owner, title, mode, model, pinned, created_at, updated_at
-  FROM conversations WHERE owner = ? ORDER BY pinned DESC, updated_at DESC LIMIT 500`);
-const qConvGet = db.prepare('SELECT * FROM conversations WHERE id = ?');
-const qConvInsert = db.prepare(`INSERT INTO conversations (id, owner, title, mode, model, settings, created_at, updated_at)
-  VALUES (?, ?, ?, ?, ?, ?, ?, ?)`);
-const qConvDelete = db.prepare('DELETE FROM conversations WHERE id = ?');
-const qConvTouch = db.prepare('UPDATE conversations SET updated_at = ? WHERE id = ?');
-const qSearch = db.prepare(`SELECT DISTINCT c.id, c.owner, c.title, c.mode, c.model, c.pinned, c.created_at, c.updated_at
-  FROM conversations c LEFT JOIN messages m ON m.conv_id = c.id
-  WHERE c.owner = ? AND (c.title LIKE ? ESCAPE '\\' OR (m.role IN ('user','assistant') AND m.content LIKE ? ESCAPE '\\'))
-  ORDER BY c.updated_at DESC LIMIT 100`);
-
-function convRow(r) {
+function convRow(r, owner) {
   if (!r) return null;
-  return { ...r, pinned: !!r.pinned, settings: pj(r.settings, {}) };
+  return { ...r, owner, pinned: !!r.pinned, settings: pj(r.settings, {}) };
+}
+/** База пользователя, которому принадлежит чат, или null. */
+function convDb(id) {
+  const owner = ownerOfConv(id);
+  return owner ? { owner, ...udb(owner) } : null;
 }
 
 export const conversations = {
-  list: (owner) => qConvList.all(String(owner)).map(convRow),
+  list: (owner) => udb(owner).q.convList.all().map((r) => convRow(r, String(owner))),
   search(owner, q) {
     const like = '%' + String(q).replace(/[\\%_]/g, (m) => '\\' + m) + '%';
-    return qSearch.all(String(owner), like, like).map(convRow);
+    return udb(owner).q.search.all(like, like).map((r) => convRow(r, String(owner)));
   },
   // Внутренний доступ (агент, сторож песочниц). Для запросов пользователя — getOwned.
-  get: (id) => convRow(qConvGet.get(id)),
-  /** Чат, только если он принадлежит owner; иначе null — как будто его нет. */
-  getOwned(id, owner) {
-    const c = convRow(qConvGet.get(id));
-    return c && c.owner === String(owner) ? c : null;
+  get(id) {
+    const h = convDb(id);
+    return h ? convRow(h.q.convGet.get(id), h.owner) : null;
   },
-  count: (owner) => db.prepare('SELECT COUNT(*) n FROM conversations WHERE owner = ?').get(String(owner)).n,
-  allIds: () => db.prepare('SELECT id FROM conversations').all().map((r) => r.id),
+  /** Чат, только если он принадлежит owner; иначе null — как будто его нет. Ищем только в базе owner. */
+  getOwned(id, owner) {
+    if (!isId(id) || !isUserId(owner)) return null;
+    return convRow(udb(owner).q.convGet.get(id), String(owner));
+  },
+  count: (owner) => udb(owner).q.convCount.get().n,
+  allIds: () => db.prepare('SELECT id FROM conv_index').all().map((r) => r.id),
   create({ owner, title, mode, model, settings }) {
     if (!isUserId(owner)) throw new Error('Неизвестный владелец чата');
+    const { q } = udb(owner);
     const id = newId();
     const t = now();
-    qConvInsert.run(id, owner, title || 'Новый чат', mode, model, j(settings || {}), t, t);
+    qIdxPut.run(id, owner);
+    q.convInsert.run(id, title || 'Новый чат', mode, model, j(settings || {}), t, t);
     return conversations.get(id);
   },
   update(id, patch) {
+    const h = convDb(id);
+    if (!h) return null;
     const allowed = ['title', 'mode', 'model', 'settings', 'pinned'];
     const sets = [];
     const vals = [];
@@ -126,24 +310,21 @@ export const conversations = {
       else if (k === 'pinned') vals.push(patch[k] ? 1 : 0);
       else vals.push(patch[k]);
     }
-    if (!sets.length) return conversations.get(id);
-    sets.push('updated_at = ?');
-    vals.push(now(), id);
-    db.prepare(`UPDATE conversations SET ${sets.join(', ')} WHERE id = ?`).run(...vals);
+    if (sets.length) {
+      sets.push('updated_at = ?');
+      vals.push(now(), id);
+      h.db.prepare(`UPDATE conversations SET ${sets.join(', ')} WHERE id = ?`).run(...vals);
+    }
     return conversations.get(id);
   },
-  touch: (id) => qConvTouch.run(now(), id),
-  delete: (id) => qConvDelete.run(id),
+  touch: (id) => convDb(id)?.q.convTouch.run(now(), id),
+  delete(id) {
+    convDb(id)?.q.convDelete.run(id);
+    qIdxDel.run(id);
+  },
 };
 
 // ---------- Сообщения ----------
-const qMsgList = db.prepare('SELECT * FROM messages WHERE conv_id = ? ORDER BY id');
-const qMsgInsert = db.prepare(`INSERT INTO messages (conv_id, role, content, reasoning, tool_calls, tool_call_id, name, meta, created_at)
-  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`);
-const qMsgGet = db.prepare('SELECT * FROM messages WHERE id = ? AND conv_id = ?');
-const qMsgDeleteFrom = db.prepare('DELETE FROM messages WHERE conv_id = ? AND id >= ?');
-const qMsgUpdateContent = db.prepare('UPDATE messages SET content = ? WHERE id = ? AND conv_id = ?');
-
 function msgRow(r) {
   return {
     id: r.id,
@@ -157,39 +338,62 @@ function msgRow(r) {
     created_at: r.created_at,
   };
 }
+function needConv(convId) {
+  const h = convDb(convId);
+  if (!h) throw new Error('Чат не найден');
+  return h;
+}
 
 export const messages = {
-  list: (convId) => qMsgList.all(convId).map(msgRow),
-  get: (convId, id) => {
-    const r = qMsgGet.get(id, convId);
+  list: (convId) => convDb(convId)?.q.msgList.all(convId).map(msgRow) || [],
+  get(convId, id) {
+    const r = convDb(convId)?.q.msgGet.get(id, convId);
     return r ? msgRow(r) : null;
   },
   add(convId, m) {
-    const res = qMsgInsert.run(
+    const { q } = needConv(convId);
+    const t = now();
+    const res = q.msgInsert.run(
       convId, m.role, j(m.content ?? ''), m.reasoning || null,
       m.tool_calls ? j(m.tool_calls) : null, m.tool_call_id || null, m.name || null,
-      j(m.meta || {}), now(),
+      j(m.meta || {}), t,
     );
-    conversations.touch(convId);
+    q.convTouch.run(t, convId);
     return Number(res.lastInsertRowid);
   },
-  deleteFrom: (convId, id) => qMsgDeleteFrom.run(convId, id),
-  updateContent: (convId, id, content) => qMsgUpdateContent.run(j(content), id, convId),
+  deleteFrom: (convId, id) => convDb(convId)?.q.msgDeleteFrom.run(convId, id),
+  updateContent: (convId, id, content) => convDb(convId)?.q.msgUpdate.run(j(content), id, convId),
 };
 
 // ---------- Память ----------
 export const memories = {
-  list: (owner) => db.prepare('SELECT id, text, created_at FROM memories WHERE owner = ? ORDER BY id').all(String(owner)),
-  add(owner, text) {
-    const r = db.prepare('INSERT INTO memories (owner, text, created_at) VALUES (?, ?, ?)').run(String(owner), text, now());
-    return Number(r.lastInsertRowid);
-  },
-  update: (owner, id, text) => db.prepare('UPDATE memories SET text = ? WHERE id = ? AND owner = ?').run(text, id, String(owner)).changes > 0,
-  delete: (owner, id) => db.prepare('DELETE FROM memories WHERE id = ? AND owner = ?').run(id, String(owner)).changes > 0,
-  count: (owner) => db.prepare('SELECT COUNT(*) n FROM memories WHERE owner = ?').get(String(owner)).n,
+  list: (owner) => udb(owner).q.memList.all(),
+  add: (owner, text) => Number(udb(owner).q.memAdd.run(text, now()).lastInsertRowid),
+  update: (owner, id, text) => udb(owner).q.memUpdate.run(text, id).changes > 0,
+  delete: (owner, id) => udb(owner).q.memDelete.run(id).changes > 0,
+  count: (owner) => udb(owner).q.memCount.get().n,
 };
 
-// ---------- Глобальные настройки ----------
+// ---------- Личные настройки пользователя ----------
+export const userSettings = {
+  get(owner, key, def = null) {
+    const r = udb(owner).q.setGet.get(key);
+    return r ? pj(r.value, def) : def;
+  },
+  set: (owner, key, value) => udb(owner).q.setPut.run(key, j(value)),
+};
+
+/** Полное удаление данных пользователя: его файл базы и записи в указателе. */
+export function deleteUserData(owner) {
+  if (!isUserId(owner) || owner === OWNER) return false;
+  closeUser(owner);
+  db.prepare('DELETE FROM conv_index WHERE owner = ?').run(owner);
+  const f = fileOf(owner);
+  for (const x of [f, `${f}-wal`, `${f}-shm`]) fs.rmSync(x, { force: true });
+  return true;
+}
+
+// ---------- Настройки сервиса ----------
 export const settings = {
   get(key, def = null) {
     const r = db.prepare('SELECT value FROM settings WHERE key = ?').get(key);
@@ -231,8 +435,10 @@ export const sessions = {
 
 export function checkpoint() {
   try { db.exec('PRAGMA wal_checkpoint(TRUNCATE)'); } catch { /* ignore */ }
+  for (const h of open.values()) { try { h.db.exec('PRAGMA wal_checkpoint(TRUNCATE)'); } catch { /* ignore */ } }
 }
 export function closeDb() {
+  for (const k of [...open.keys()]) closeUser(k);
   checkpoint();
   try { db.close(); } catch { /* ignore */ }
 }

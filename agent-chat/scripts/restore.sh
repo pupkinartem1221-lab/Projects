@@ -28,6 +28,11 @@ if tar -tzf "$WORK/backup.tgz" | grep -qE '(^/|(^|/)\.\.(/|$))'; then
 fi
 sudo tar --extract --gzip --file "$WORK/backup.tgz" --directory "$DATA_DIR" --no-same-owner
 sudo chown "$(id -u):$(id -g)" "$DATA_DIR" "$DATA_DIR"/agent-chat.db 2>/dev/null || true
+if [ -d "$DATA_DIR/users" ]; then
+  sudo chown -R "$(id -u):$(id -g)" "$DATA_DIR/users"
+  chmod 700 "$DATA_DIR/users"
+  chmod 600 "$DATA_DIR"/users/*.db 2>/dev/null || true
+fi
 sudo chown "$(id -u):$(id -g)" "$DATA_DIR/workspaces" 2>/dev/null || true
 chmod 700 "$DATA_DIR"
 echo "[restore] восстановлено из $(grep -m1 'Создан' README.md || echo 'бэкапа')"

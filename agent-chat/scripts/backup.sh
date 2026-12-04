@@ -13,10 +13,10 @@ WORK="$(mktemp -d)"
 trap 'sudo rm -rf "$WORK"' EXIT
 
 mkdir -p "$WORK/stage" "$WORK/repo"
-# 1. Снимок базы без остановки сервера.
-node --disable-warning=ExperimentalWarning "$HERE/snapshot.js" "$DATA_DIR/agent-chat.db" "$WORK/stage/agent-chat.db"
+# 1. Снимки баз без остановки сервера: общая и по одной на каждого пользователя.
+node --disable-warning=ExperimentalWarning "$HERE/snapshot.js" "$DATA_DIR" "$WORK/stage"
 
-# 2. Архив: снимок базы + рабочие папки (без кэшей, их можно восстановить).
+# 2. Архив: снимки баз + рабочие папки (без кэшей, их можно восстановить).
 #    Файлы в песочницах принадлежат root, поэтому sudo.
 TAR_INPUTS=(-C "$WORK/stage" .)
 if [ -d "$DATA_DIR/workspaces" ]; then TAR_INPUTS+=(-C "$DATA_DIR" workspaces); fi
