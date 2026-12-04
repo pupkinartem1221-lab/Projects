@@ -8,11 +8,13 @@
 #   APP_PASSWORD              — пароль входа в чат (от 12 символов)
 #   BACKUP_KEY                — пароль шифрования бэкапов (длинный, случайный)
 #   CLOUDFLARE_TUNNEL_TOKEN   — необязательно: постоянный адрес через свой домен
-#   TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID — необязательно: присылать новую ссылку в Telegram
+#   TELEGRAM_BOT_TOKEN        — необязательно: Telegram-бот и Mini App (токен от @BotFather)
+#   TELEGRAM_CHAT_ID          — необязательно: ваш числовой id в Telegram (вход в бота без пароля)
 # Переменные (там же → Variables):
 #   AGENT_CHAT_ENABLED = true  — включить страховочный автозапуск по расписанию
 #   AGENT_CHAT_ENABLED = false — выключить всё (и эстафету перезапусков)
 #   CHAT_PUBLIC_URL            — адрес при использовании CLOUDFLARE_TUNNEL_TOKEN
+#   TELEGRAM_ALLOWED_USERS     — id пользователей Telegram через запятую, которым открыт бот
 
 name: Agent Chat
 
@@ -56,6 +58,11 @@ jobs:
       BACKUP_KEY: ${{ secrets.BACKUP_KEY }}
       GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       SANDBOX_MEMORY_MB: '4096'
+      # Адрес для Mini App: announce.sh пишет сюда текущую ссылку, бот обновляет кнопку меню.
+      PUBLIC_URL_FILE: /tmp/agent-chat-public-url
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+      TELEGRAM_ALLOWED_USERS: ${{ vars.TELEGRAM_ALLOWED_USERS }}
       SANDBOX_CPUS: '2'
     steps:
       - name: Проверка секретов
@@ -130,8 +137,6 @@ jobs:
       - name: Запуск чата
         env:
           MINUTES_INPUT: ${{ github.event.inputs.minutes }}
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: |
           MINUTES="${MINUTES_INPUT:-330}"
           case "$MINUTES" in (*[!0-9]*|'') MINUTES=330;; esac
@@ -141,8 +146,9 @@ jobs:
           export SHUTDOWN_AT
           echo "SHUTDOWN_AT=$SHUTDOWN_AT" >> "$GITHUB_ENV"
           cd "$APP_DIR"
-          # GITHUB_TOKEN, BACKUP_KEY и токены Telegram приложению не нужны — не передаём их.
-          env -u GITHUB_TOKEN -u BACKUP_KEY -u TELEGRAM_BOT_TOKEN SHUTDOWN_AT=$SHUTDOWN_AT \
+          bash "$APP_DIR/scripts/announce.sh" "$TUNNEL_URL" --file-only
+          # GITHUB_TOKEN и BACKUP_KEY приложению не нужны — не передаём их.
+          env -u GITHUB_TOKEN -u BACKUP_KEY SHUTDOWN_AT=$SHUTDOWN_AT \
             nohup node --disable-warning=ExperimentalWarning server/index.js > /tmp/agent-chat.log 2>&1 &
           echo $! > /tmp/agent-chat.pid
           for i in $(seq 1 60); do
@@ -156,8 +162,6 @@ jobs:
         env:
           CLOUDFLARE_TUNNEL_TOKEN: ${{ secrets.CLOUDFLARE_TUNNEL_TOKEN }}
           CHAT_PUBLIC_URL: ${{ vars.CHAT_PUBLIC_URL }}
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: |
           set +e
           last_backup=$(date +%s)
@@ -168,7 +172,7 @@ jobs:
             # Сервер упал — поднимаем снова.
             if ! kill -0 "$(cat /tmp/agent-chat.pid)" 2>/dev/null; then
               echo "::warning::Сервер остановился, перезапускаю"; tail -50 /tmp/agent-chat.log
-              (cd "$APP_DIR" && env -u GITHUB_TOKEN -u BACKUP_KEY -u TELEGRAM_BOT_TOKEN nohup node --disable-warning=ExperimentalWarning server/index.js >> /tmp/agent-chat.log 2>&1 & echo $! > /tmp/agent-chat.pid)
+              (cd "$APP_DIR" && env -u GITHUB_TOKEN -u BACKUP_KEY nohup node --disable-warning=ExperimentalWarning server/index.js >> /tmp/agent-chat.log 2>&1 & echo $! > /tmp/agent-chat.pid)
             fi
             # Туннель упал — открываем заново и сообщаем новый адрес.
             if ! kill -0 "$(cat /tmp/tunnel.pid 2>/dev/null)" 2>/dev/null; then

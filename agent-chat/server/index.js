@@ -9,8 +9,12 @@ import {
 } from './agent.js';
 import {
   securityHeaders, sameOrigin, hostGuard, isAuthenticated, passwordMatches, setSessionCookie, clearSessionCookie,
-  loginBlockedFor, recordLoginFailure, recordLoginSuccess, parseCookies, COOKIE,
+  loginBlockedFor, recordLoginFailure, recordLoginSuccess, parseCookies, COOKIE, bearerToken, createTicket, checkTicket,
 } from './security.js';
+import {
+  MODEL_RE, MODES, defaults, createConversation, buildUserContent, postMessage, regenerate, editAndResend, continueConversation,
+} from './actions.js';
+import * as telegram from './telegram.js';
 
 const problems = validateConfig();
 if (problems.length) {
@@ -54,13 +58,35 @@ api.use(express.json({ limit: '40mb' }));
 
 const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 
+// Одноразовые ссылки (скачивание файлов в Telegram Mini App, где нет cookie):
+// GET-запрос с ?ticket=... к тому же пути, для которого билет выдан.
+api.use((req, res, next) => {
+  if (req.method === 'GET' && typeof req.query.ticket === 'string') req.ticketAuth = checkTicket(req.query.ticket, req.path);
+  next();
+});
+
 api.get('/me', (req, res) => {
   res.json({
     authenticated: isAuthenticated(req),
     authRequired: !!config.password,
     runMode: config.runMode,
     shutdownAt: config.shutdownAt || null,
+    telegram: telegram.enabled() ? { bot: telegram.botUsername() } : null,
   });
+});
+
+// Вход из Telegram Mini App: подпись initData проверяется ключом бота.
+api.post('/tg-auth', (req, res) => {
+  const wait = loginBlockedFor(req);
+  if (wait) return res.status(429).json({ error: `Слишком много попыток. Подождите ${Math.ceil(wait / 60)} мин.` });
+  const r = telegram.verifyInitData(req.body?.initData);
+  if (!r.ok) {
+    recordLoginFailure(req);
+    return res.status(401).json({ error: r.error });
+  }
+  recordLoginSuccess(req);
+  const token = sessions.create(`telegram:${r.user.id}`);
+  return res.json({ ok: true, token, user: { id: r.user.id, name: r.user.first_name || '' } });
 });
 
 api.post('/login', (req, res) => {
@@ -72,19 +98,27 @@ api.post('/login', (req, res) => {
     return setTimeout(() => res.status(401).json({ error: 'Неверный пароль' }), 400 + Math.random() * 400);
   }
   recordLoginSuccess(req);
-  setSessionCookie(req, res, sessions.create(req.headers['user-agent']));
-  return res.json({ ok: true });
+  const token = sessions.create(req.headers['user-agent']);
+  setSessionCookie(req, res, token);
+  // Mini App во фрейме Telegram Web не получает cookie — ему нужен токен в ответе.
+  return res.json(req.headers['x-token-mode'] === '1' ? { ok: true, token } : { ok: true });
 });
 
 api.post('/logout', (req, res) => {
-  const t = parseCookies(req.headers.cookie)[COOKIE];
+  const t = bearerToken(req) || parseCookies(req.headers.cookie)[COOKIE];
   if (t) sessions.delete(t);
   clearSessionCookie(req, res);
   res.json({ ok: true });
 });
 
 // Всё, что ниже, — только после входа.
-api.use((req, res, next) => (isAuthenticated(req) ? next() : res.status(401).json({ error: 'Требуется вход' })));
+api.use((req, res, next) => (req.ticketAuth || isAuthenticated(req) ? next() : res.status(401).json({ error: 'Требуется вход' })));
+
+api.post('/ticket', (req, res) => {
+  const p = String(req.body?.path || '');
+  if (!/^\/api\/conversations\/[\w-]{16}\/(download|archive|export)$/.test(p)) return res.status(400).json({ error: 'Недопустимый путь' });
+  res.json({ ticket: createTicket(p.slice(4)) });
+});
 
 api.post('/logout-all', (req, res) => {
   sessions.deleteAll();
@@ -109,17 +143,6 @@ api.get('/models', wrap(async (req, res) => {
   }
 }));
 
-const MODEL_RE = /^[A-Za-z0-9._\-/@:]{1,120}$/;
-const MODES = new Set(['agent', 'chat']);
-
-function defaults() {
-  const d = globalSettings.get('defaults', {}) || {};
-  return {
-    mode: MODES.has(d.mode) ? d.mode : 'agent',
-    model: typeof d.model === 'string' && MODEL_RE.test(d.model) ? d.model : config.defaultModel,
-    settings: sanitizeSettings(d.settings || {}),
-  };
-}
 
 api.get('/settings', (req, res) => res.json({ defaults: defaults(), base: DEFAULT_SETTINGS }));
 api.put('/settings', (req, res) => {
@@ -149,14 +172,8 @@ api.get('/conversations', (req, res) => {
 });
 
 api.post('/conversations', (req, res) => {
-  const d = defaults();
   const b = req.body || {};
-  const c = conversations.create({
-    mode: MODES.has(b.mode) ? b.mode : d.mode,
-    model: typeof b.model === 'string' && MODEL_RE.test(b.model) ? b.model : d.model,
-    settings: sanitizeSettings(b.settings || {}, d.settings),
-  });
-  res.json({ conversation: c });
+  res.json({ conversation: createConversation({ mode: b.mode, model: b.model, settings: b.settings }) });
 });
 
 api.get('/conversations/:id', (req, res) => {
@@ -188,66 +205,30 @@ api.delete('/conversations/:id', wrap(async (req, res) => {
   res.json({ ok: true });
 }));
 
-const IMG_RE = /^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/;
-
-function buildUserContent(b) {
-  const text = typeof b.content === 'string' ? b.content.slice(0, 300000) : '';
-  const images = Array.isArray(b.images) ? b.images.slice(0, 8) : [];
-  for (const im of images) {
-    if (typeof im !== 'string' || im.length > 8 * 1024 * 1024 || !IMG_RE.test(im)) {
-      throw Object.assign(new Error('Некорректное изображение (PNG/JPEG/WebP/GIF до 6 МБ)'), { status: 400 });
-    }
-  }
-  if (!text.trim() && !images.length) throw Object.assign(new Error('Пустое сообщение'), { status: 400 });
-  if (!images.length) return text;
-  return [{ type: 'text', text: text || 'Посмотри на изображение.' }, ...images.map((url) => ({ type: 'image_url', image_url: { url } }))];
-}
-
-function startAndRespond(res, convId) {
-  const run = startRun(convId);
-  res.json({ ok: true, runId: run.id });
-}
+const runResponse = (res, run) => res.json({ ok: true, runId: run.id });
 
 api.post('/conversations/:id/messages', (req, res) => {
   const c = conv(req, res);
   if (!c) return;
-  if (activeRun(c.id)) return res.status(409).json({ error: 'Дождитесь окончания ответа или остановите его' });
-  const content = buildUserContent(req.body || {});
-  messages.add(c.id, { role: 'user', content });
-  return startAndRespond(res, c.id);
+  runResponse(res, postMessage(c.id, buildUserContent(req.body || {})));
 });
 
 api.post('/conversations/:id/regenerate', (req, res) => {
   const c = conv(req, res);
   if (!c) return;
-  if (activeRun(c.id)) return res.status(409).json({ error: 'Сначала остановите текущий ответ' });
-  const list = messages.list(c.id);
-  const lastUser = [...list].reverse().find((m) => m.role === 'user');
-  if (!lastUser) return res.status(400).json({ error: 'Нечего перегенерировать' });
-  const after = list.find((m) => m.id > lastUser.id);
-  if (after) messages.deleteFrom(c.id, after.id);
-  return startAndRespond(res, c.id);
+  runResponse(res, regenerate(c.id));
 });
 
 api.post('/conversations/:id/edit', (req, res) => {
   const c = conv(req, res);
   if (!c) return;
-  if (activeRun(c.id)) return res.status(409).json({ error: 'Сначала остановите текущий ответ' });
-  const mid = Number(req.body?.messageId);
-  const m = Number.isInteger(mid) ? messages.get(c.id, mid) : null;
-  if (!m || m.role !== 'user') return res.status(400).json({ error: 'Сообщение не найдено' });
-  const content = buildUserContent(req.body || {});
-  messages.deleteFrom(c.id, m.id);
-  messages.add(c.id, { role: 'user', content });
-  return startAndRespond(res, c.id);
+  runResponse(res, editAndResend(c.id, Number(req.body?.messageId), buildUserContent(req.body || {})));
 });
 
 api.post('/conversations/:id/continue', (req, res) => {
   const c = conv(req, res);
   if (!c) return;
-  if (activeRun(c.id)) return res.status(409).json({ error: 'Ответ уже идёт' });
-  messages.add(c.id, { role: 'user', content: 'Продолжай.' });
-  return startAndRespond(res, c.id);
+  runResponse(res, continueConversation(c.id));
 });
 
 api.post('/conversations/:id/stop', (req, res) => {
@@ -414,6 +395,7 @@ const server = app.listen(config.port, config.host, async () => {
     sandbox.removeOrphans(new Set(conversations.list().map((c) => c.id))).catch(() => {});
     sandbox.ensureImage((m) => console.log(`[sandbox] ${m}`)).catch((e) => console.error('[sandbox] образ:', e.message));
   }
+  if (telegram.enabled()) telegram.start().catch((e) => console.error('[telegram]', e.message));
 });
 server.requestTimeout = 0; // SSE и большие загрузки
 server.headersTimeout = 60000;
@@ -430,6 +412,7 @@ async function shutdown(sig) {
   if (shuttingDown) return;
   shuttingDown = true;
   console.log(`[agent-chat] ${sig}: сохраняю состояние и выключаюсь…`);
+  telegram.stop();
   stopAllRuns();
   server.close();
   for (let i = 0; i < 40 && anyRunActive(); i++) await new Promise((r) => setTimeout(r, 250));

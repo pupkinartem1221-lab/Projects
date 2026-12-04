@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
-# Сообщает адрес чата: отчёт запуска (Summary), аннотация и, если настроено, Telegram.
+# Сообщает адрес чата: файл для Telegram-бота, отчёт запуска (Summary), аннотация, Deployments.
 set -uo pipefail
 URL="${1:?url}"
+# Текущий адрес для приложения: бот обновит кнопку Mini App в течение 20 секунд.
+if [ -n "${PUBLIC_URL_FILE:-}" ]; then echo "$URL" > "$PUBLIC_URL_FILE"; fi
+[ "${2:-}" = "--file-only" ] && exit 0
 UNTIL=$(date -u -d "@${SHUTDOWN_AT:-$(date +%s)}" '+%H:%M UTC')
 {
-  echo "## 🟢 Агент-чат запущен"
+  echo "## Агент-чат запущен"
   echo ""
   echo "**Адрес:** $URL"
   echo ""
@@ -30,9 +33,4 @@ if [ -n "${GITHUB_TOKEN:-}" ] && [ -n "${GITHUB_REPOSITORY:-}" ]; then
   curl -fsS -X POST "${H[@]}" "$API/statuses/${GITHUB_SHA}" \
     -d "{\"state\":\"success\",\"context\":\"agent-chat\",\"target_url\":\"$URL\",\"description\":\"Чат работает до $UNTIL\"}" >/dev/null \
     || echo "Statuses: не удалось обновить"
-fi
-if [ -n "${TELEGRAM_BOT_TOKEN:-}" ] && [ -n "${TELEGRAM_CHAT_ID:-}" ]; then
-  curl -fsS -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
-    --data-urlencode "chat_id=${TELEGRAM_CHAT_ID}" \
-    --data-urlencode "text=Агент-чат: $URL (до $UNTIL)" >/dev/null || echo "Telegram: не удалось отправить"
 fi

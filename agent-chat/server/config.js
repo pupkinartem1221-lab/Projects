@@ -56,6 +56,17 @@ export const config = {
     contextTokens: int('CONTEXT_TOKENS', 180000, 8000, 1000000),
   },
 
+  telegram: {
+    token: (process.env.TELEGRAM_BOT_TOKEN || '').trim(),
+    // Кому разрешено пользоваться ботом без пароля: id через запятую.
+    allowed: `${process.env.TELEGRAM_ALLOWED_USERS || ''},${process.env.TELEGRAM_CHAT_ID || ''}`
+      .split(',').map((s) => s.trim()).filter((s) => /^\d{1,20}$/.test(s)),
+    apiBase: (process.env.TELEGRAM_API_BASE || 'https://api.telegram.org').replace(/\/+$/, ''),
+  },
+  // Публичный адрес чата (для Mini App). Файл читается заново, если адрес меняется на лету.
+  publicUrl: (process.env.PUBLIC_URL || '').trim().replace(/\/+$/, ''),
+  publicUrlFile: process.env.PUBLIC_URL_FILE || '',
+
   // Для GitHub Actions: момент плановой остановки (unix-время в секундах).
   shutdownAt: int('SHUTDOWN_AT', 0, 0, 2 ** 31),
   runMode: process.env.RUN_MODE || 'standalone',

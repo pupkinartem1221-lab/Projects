@@ -46,10 +46,34 @@ export function clearSessionCookie(req, res) {
   res.setHeader('Set-Cookie', `${COOKIE}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0${isHttps(req) ? '; Secure' : ''}`);
 }
 
+// Токен в заголовке Authorization — для Telegram Mini App: во встроенном окне
+// Telegram Web (iframe) браузер не отправляет cookie сайта.
+export function bearerToken(req) {
+  const m = /^Bearer ([A-Za-z0-9_-]{20,100})$/.exec(req.headers.authorization || '');
+  return m ? m[1] : null;
+}
+
 export function isAuthenticated(req) {
   if (!config.password && config.allowNoAuth) return true;
-  const token = parseCookies(req.headers.cookie)[COOKIE];
-  return sessions.valid(token);
+  const bearer = bearerToken(req);
+  if (bearer) return sessions.valid(bearer);
+  return sessions.valid(parseCookies(req.headers.cookie)[COOKIE]);
+}
+
+// ---------- Одноразовые ссылки для скачивания ----------
+// Билет привязан к конкретному пути API и живёт 5 минут.
+const tickets = new Map(); // ticket -> {path, exp}
+export function createTicket(path) {
+  const now = Date.now();
+  for (const [k, v] of tickets) if (v.exp < now) tickets.delete(k);
+  if (tickets.size > 1000) tickets.clear();
+  const t = crypto.randomBytes(24).toString('base64url');
+  tickets.set(t, { path, exp: now + 5 * 60 * 1000 });
+  return t;
+}
+export function checkTicket(t, path) {
+  const v = tickets.get(t);
+  return !!v && v.exp > Date.now() && v.path === path;
 }
 
 // ---------- Ограничение попыток входа ----------
@@ -107,7 +131,7 @@ export function recordLoginSuccess(req) {
 export function securityHeaders(req, res, next) {
   res.setHeader('Content-Security-Policy', [
     "default-src 'self'",
-    "script-src 'self'",
+    "script-src 'self' https://telegram.org",
     "style-src 'self'",
     "img-src 'self' data: blob:",
     "font-src 'self'",
@@ -117,10 +141,10 @@ export function securityHeaders(req, res, next) {
     "object-src 'none'",
     "base-uri 'none'",
     "form-action 'self'",
-    "frame-ancestors 'none'",
+    // Telegram Web открывает Mini App во фрейме; остальным сайтам встраивать нельзя.
+    "frame-ancestors https://web.telegram.org",
   ].join('; '));
   res.setHeader('X-Content-Type-Options', 'nosniff');
-  res.setHeader('X-Frame-Options', 'DENY');
   res.setHeader('Referrer-Policy', 'no-referrer');
   res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
   res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
