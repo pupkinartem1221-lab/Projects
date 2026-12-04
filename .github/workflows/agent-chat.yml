@@ -90,6 +90,12 @@ jobs:
           curl -fsS -X POST -H "Authorization: Bearer $GITHUB_TOKEN" -H "Accept: application/vnd.github+json" \
             "https://api.github.com/repos/${GITHUB_REPOSITORY}/statuses/${GITHUB_SHA}" \
             -d "{\"state\":\"success\",\"context\":\"agent-chat-password\",\"description\":\"длина ${#P}, без пробелов ${#T}\"}" >/dev/null || true
+          TB="$TELEGRAM_BOT_TOKEN"
+          if [ -z "$TB" ]; then echo "TELEGRAM_BOT_TOKEN: не задан"
+          elif printf '%s' "$TB" | grep -qE '^[0-9]{5,15}:[A-Za-z0-9_-]{30,50}$'; then echo "TELEGRAM_BOT_TOKEN: задан, формат верный"
+          elif printf '%s' "$TB" | grep -qE '[0-9]{5,15}:[A-Za-z0-9_-]{30,50}'; then echo "::warning::В TELEGRAM_BOT_TOKEN есть лишние символы вокруг токена — сервер их отбросит"
+          else echo "::error::TELEGRAM_BOT_TOKEN не похож на токен бота (вида 123456789:AA...)"; fi
+          if [ -n "$TELEGRAM_CHAT_ID" ] && ! printf '%s' "$TELEGRAM_CHAT_ID" | grep -qE '^ *[0-9]{1,20} *$'; then echo "::warning::TELEGRAM_CHAT_ID должен быть числом"; fi
           if [ ${#APP_PASSWORD} -lt 12 ]; then echo "::error::APP_PASSWORD короче 12 символов"; exit 1; fi
           if [ ${#BACKUP_KEY} -lt 16 ]; then echo "::error::BACKUP_KEY короче 16 символов"; exit 1; fi
 
@@ -162,13 +168,19 @@ jobs:
           done
           curl -fsS "http://127.0.0.1:$PORT/healthz" || { cat /tmp/agent-chat.log; exit 1; }
           bash "$APP_DIR/scripts/announce.sh" "$TUNNEL_URL"
-          # Состояние бота в статусе коммита (без токена и адресов): видно, запустился ли он.
+          # Состояние бота в статусе коммита (без токена и адресов): видно, запустился ли он и почему нет.
           if [ -n "$TELEGRAM_BOT_TOKEN" ]; then
-            for i in $(seq 1 20); do grep -q '^\[telegram\]' /tmp/agent-chat.log && break; sleep 1; done
-            if grep -q '^\[telegram\] бот ' /tmp/agent-chat.log; then BOT_STATE=success; BOT_DESC="Бот запущен"; else BOT_STATE=failure; BOT_DESC="Бот не запустился: проверьте TELEGRAM_BOT_TOKEN"; fi
+            for i in $(seq 1 45); do grep -q '^\[telegram\] бот .*запущен' /tmp/agent-chat.log && break; sleep 1; done
+            LINE=$(grep '^\[telegram\] бот ' /tmp/agent-chat.log | tail -1 | tr -d '"\\' | cut -c1-130)
+            case "$LINE" in
+              *запущен*) BOT_STATE=success; BOT_DESC="Бот запущен" ;;
+              '') BOT_STATE=pending; BOT_DESC="Бот ещё запускается" ;;
+              *) BOT_STATE=failure; BOT_DESC="${LINE#\[telegram\] }" ;;
+            esac
           else
             BOT_STATE=failure; BOT_DESC="Секрет TELEGRAM_BOT_TOKEN не задан"
           fi
+          echo "Telegram: $BOT_DESC"
           curl -fsS -X POST -H "Authorization: Bearer $GITHUB_TOKEN" -H "Accept: application/vnd.github+json" \
             "https://api.github.com/repos/${GITHUB_REPOSITORY}/statuses/${GITHUB_SHA}" \
             -d "{\"state\":\"$BOT_STATE\",\"context\":\"agent-chat-bot\",\"description\":\"$BOT_DESC\"}" >/dev/null || true

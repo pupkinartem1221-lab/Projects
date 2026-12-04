@@ -21,6 +21,7 @@ const T = config.telegram;
 let me = null;
 let running = false;
 let pollAbort = null;
+let starting = false;
 let menuUrl = null;
 
 export const enabled = () => !!T.token;
@@ -1603,9 +1604,28 @@ export async function sendDocumentTo(tgId, buf, name, caption = '') {
   return call('sendDocument', {}, { form });
 }
 
+// Состояние бота для диагностики (без токена): off | starting | ok | error.
+let state = { state: T.token ? 'starting' : 'off', error: T.token ? '' : (T.tokenRaw ? 'токен не похож на токен бота' : 'токен не задан') };
+export const botState = () => state;
+const cleanErr = (e) => String(e?.message || e).replace(/\d{5,15}:[A-Za-z0-9_-]{20,}/g, '***').slice(0, 120);
+
+/** Запуск бота. Если Telegram временно недоступен, пробуем снова, пока не получится. */
 export async function start() {
-  if (running) return;
-  me = await call('getMe');
+  if (running || starting) return;
+  starting = true;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      me = await call('getMe', {}, { retries: 1 });
+      break;
+    } catch (e) {
+      state = { state: 'error', error: cleanErr(e) };
+      console.error('[telegram] бот не запустился:', state.error);
+      if (e.code === 401 || e.code === 404) { starting = false; return; } // неверный токен — повтор не поможет
+      await sleep(Math.min(60000, 5000 * (attempt + 1)));
+    }
+  }
+  starting = false;
+  state = { state: 'ok', error: '' };
   running = true;
   console.log(`[telegram] бот @${me.username} запущен`);
   await call('deleteWebhook', { drop_pending_updates: false }).catch(() => {});

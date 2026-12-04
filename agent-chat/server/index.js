@@ -452,7 +452,8 @@ const server = app.listen(config.port, config.host, async () => {
     sandbox.removeOrphans(new Set(conversations.allIds())).catch(() => {});
     sandbox.ensureImage((m) => console.log(`[sandbox] ${m}`)).catch((e) => console.error('[sandbox] образ:', e.message));
   }
-  if (telegram.enabled()) telegram.start().catch((e) => console.error('[telegram]', e.message));
+  if (telegram.enabled()) telegram.start().catch((e) => console.error('[telegram] бот не запустился:', String(e.message).slice(0, 120)));
+  else if (config.telegram.tokenRaw) console.error('[telegram] бот не запустился: TELEGRAM_BOT_TOKEN не похож на токен бота (вида 123456789:AA...)');
   startLocator();
 });
 server.requestTimeout = 0; // SSE и большие загрузки
