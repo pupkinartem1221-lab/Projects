@@ -162,6 +162,16 @@ jobs:
           done
           curl -fsS "http://127.0.0.1:$PORT/healthz" || { cat /tmp/agent-chat.log; exit 1; }
           bash "$APP_DIR/scripts/announce.sh" "$TUNNEL_URL"
+          # Состояние бота в статусе коммита (без токена и адресов): видно, запустился ли он.
+          if [ -n "$TELEGRAM_BOT_TOKEN" ]; then
+            for i in $(seq 1 20); do grep -q '^\[telegram\]' /tmp/agent-chat.log && break; sleep 1; done
+            if grep -q '^\[telegram\] бот ' /tmp/agent-chat.log; then BOT_STATE=success; BOT_DESC="Бот запущен"; else BOT_STATE=failure; BOT_DESC="Бот не запустился: проверьте TELEGRAM_BOT_TOKEN"; fi
+          else
+            BOT_STATE=failure; BOT_DESC="Секрет TELEGRAM_BOT_TOKEN не задан"
+          fi
+          curl -fsS -X POST -H "Authorization: Bearer $GITHUB_TOKEN" -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}/statuses/${GITHUB_SHA}" \
+            -d "{\"state\":\"$BOT_STATE\",\"context\":\"agent-chat-bot\",\"description\":\"$BOT_DESC\"}" >/dev/null || true
 
       - name: Работа (бэкап каждые 5 минут, эстафета в конце)
         env:
