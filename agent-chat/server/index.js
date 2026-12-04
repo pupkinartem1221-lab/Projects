@@ -475,9 +475,25 @@ async function shutdown(sig) {
   stopAllRuns();
   server.close();
   for (let i = 0; i < 40 && anyRunActive(); i++) await new Promise((r) => setTimeout(r, 250));
+  await new Promise((r) => setTimeout(r, 1500)); // бот успевает дописать последние ответы
   await sandbox.stopAll().catch(() => {});
   closeDb();
   process.exit(0);
 }
 process.on('SIGTERM', () => shutdown('SIGTERM'));
+
+// Тихий перезапуск (SIGUSR2): бот перестаёт брать новые сообщения (они ждут в Telegram
+// и достанутся следующему запуску), текущие задачи доделываются, затем обычное выключение.
+// Ждём не дольше DRAIN_MAX_SEC; что не успело — сохраняется как прерванное.
+let draining = false;
+process.on('SIGUSR2', async () => {
+  if (draining || shuttingDown) return;
+  draining = true;
+  const max = Math.min(1800, Math.max(0, Number(process.env.DRAIN_MAX_SEC) || 300)) * 1000;
+  console.log('[agent-chat] тихий перезапуск: доделываю текущие задачи');
+  telegram.pausePolling();
+  const t0 = Date.now();
+  while (anyRunActive() && Date.now() - t0 < max) await new Promise((r) => setTimeout(r, 1000));
+  shutdown('SIGUSR2');
+});
 process.on('SIGINT', () => shutdown('SIGINT'));

@@ -1,6 +1,7 @@
 # Агент-чат на GitHub Actions.
-# Один запуск работает ~5 ч 30 мин, затем сохраняет данные и передаёт эстафету
-# следующему запуску. Данные (чаты, память, файлы песочниц) хранятся
+# Один запуск работает ~5 ч 30 мин, затем тихо перезапускается: бот перестаёт брать
+# новые сообщения (они ждут в Telegram), текущие задачи доделываются, данные сохраняются,
+# и эстафету подхватывает следующий запуск. Данные (чаты, память, файлы песочниц) хранятся
 # в зашифрованном виде в ветке agent-chat-data.
 #
 # Секреты (Settings → Secrets and variables → Actions → Secrets):
@@ -51,6 +52,7 @@ jobs:
       DATA_DIR: ${{ github.workspace }}/../agent-chat-data
       APP_DIR: ${{ github.workspace }}/agent-chat
       PORT: '3000'
+      DRAIN_MAX_SEC: '300'
       HOST: '127.0.0.1'
       RUN_MODE: actions
       # Посетители приходят через туннель с 127.0.0.1. Настоящий IP берём из заголовка
@@ -161,7 +163,7 @@ jobs:
           curl -fsS "http://127.0.0.1:$PORT/healthz" || { cat /tmp/agent-chat.log; exit 1; }
           bash "$APP_DIR/scripts/announce.sh" "$TUNNEL_URL"
 
-      - name: Работа (бэкап каждые 10 минут, эстафета в конце)
+      - name: Работа (бэкап каждые 5 минут, эстафета в конце)
         env:
           CLOUDFLARE_TUNNEL_TOKEN: ${{ secrets.CLOUDFLARE_TUNNEL_TOKEN }}
           CHAT_PUBLIC_URL: ${{ vars.CHAT_PUBLIC_URL }}
@@ -184,7 +186,7 @@ jobs:
                 && NEW_URL=$(grep '^TUNNEL_URL=' /tmp/tunnel.env | tail -1 | cut -d= -f2-) \
                 && bash "$APP_DIR/scripts/announce.sh" "$NEW_URL"
             fi
-            if [ $((now - last_backup)) -ge 600 ]; then
+            if [ $((now - last_backup)) -ge 300 ]; then
               bash "$APP_DIR/scripts/backup.sh" && last_backup=$now
             fi
             # За 8 минут до конца ставим следующий запуск в очередь.
@@ -198,9 +200,15 @@ jobs:
       - name: Остановка и финальный бэкап
         if: always()
         run: |
+          # Тихий перезапуск: бот перестаёт брать новые сообщения (Telegram держит их
+          # для следующего запуска), идущие задачи доделываются до 5 минут, потом выключение.
           if [ -f /tmp/agent-chat.pid ]; then
-            kill -TERM "$(cat /tmp/agent-chat.pid)" 2>/dev/null || true
-            for i in $(seq 1 30); do kill -0 "$(cat /tmp/agent-chat.pid)" 2>/dev/null || break; sleep 1; done
+            PID="$(cat /tmp/agent-chat.pid)"
+            if kill -USR2 "$PID" 2>/dev/null; then
+              for i in $(seq 1 330); do kill -0 "$PID" 2>/dev/null || break; sleep 1; done
+            fi
+            kill -TERM "$PID" 2>/dev/null || true
+            for i in $(seq 1 30); do kill -0 "$PID" 2>/dev/null || break; sleep 1; done
           fi
           [ -f /tmp/tunnel.pid ] && kill "$(cat /tmp/tunnel.pid)" 2>/dev/null || true
           if [ -f /tmp/agent-chat.restored ] && [ -d "$DATA_DIR" ] && [ -n "$BACKUP_KEY" ]; then

@@ -1646,6 +1646,15 @@ export async function start() {
   })();
 }
 
+/**
+ * Тихий перезапуск: бот перестаёт забирать новые сообщения, но дописывает текущие ответы.
+ * Непрочитанные сообщения Telegram хранит у себя, их заберёт следующий запуск сервера.
+ */
+export function pausePolling() {
+  running = false;
+  pollAbort?.abort();
+}
+
 export function stop() {
   running = false;
   pollAbort?.abort();
