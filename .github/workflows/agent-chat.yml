@@ -49,8 +49,6 @@ jobs:
       PORT: '3000'
       HOST: '127.0.0.1'
       RUN_MODE: actions
-      # Cloudflare сам выставляет этот заголовок и не даёт клиенту его подменить.
-      TRUSTED_PROXY_HEADER: cf-connecting-ip
       MUNITO_API_KEY: ${{ secrets.MUNITO_API_KEY }}
       APP_PASSWORD: ${{ secrets.APP_PASSWORD }}
       BACKUP_KEY: ${{ secrets.BACKUP_KEY }}
@@ -111,9 +109,17 @@ jobs:
       - name: Сетевая изоляция песочниц
         run: sudo -E bash "$APP_DIR/scripts/harden-network.sh"
 
+      - name: Туннель (публичный адрес)
+        env:
+          CLOUDFLARE_TUNNEL_TOKEN: ${{ secrets.CLOUDFLARE_TUNNEL_TOKEN }}
+          CHAT_PUBLIC_URL: ${{ vars.CHAT_PUBLIC_URL }}
+        run: bash "$APP_DIR/scripts/tunnel.sh"
+
       - name: Запуск чата
         env:
           MINUTES_INPUT: ${{ github.event.inputs.minutes }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: |
           MINUTES="${MINUTES_INPUT:-330}"
           case "$MINUTES" in (*[!0-9]*|'') MINUTES=330;; esac
@@ -122,8 +128,8 @@ jobs:
           SHUTDOWN_AT=$(( $(date +%s) + MINUTES * 60 ))
           echo "SHUTDOWN_AT=$SHUTDOWN_AT" >> "$GITHUB_ENV"
           cd "$APP_DIR"
-          # GITHUB_TOKEN и BACKUP_KEY приложению не нужны — не передаём их.
-          env -u GITHUB_TOKEN -u BACKUP_KEY SHUTDOWN_AT=$SHUTDOWN_AT \
+          # GITHUB_TOKEN, BACKUP_KEY и токены Telegram приложению не нужны — не передаём их.
+          env -u GITHUB_TOKEN -u BACKUP_KEY -u TELEGRAM_BOT_TOKEN SHUTDOWN_AT=$SHUTDOWN_AT \
             nohup node --disable-warning=ExperimentalWarning server/index.js > /tmp/agent-chat.log 2>&1 &
           echo $! > /tmp/agent-chat.pid
           for i in $(seq 1 60); do
@@ -131,47 +137,14 @@ jobs:
             sleep 1
           done
           curl -fsS "http://127.0.0.1:$PORT/healthz" || { cat /tmp/agent-chat.log; exit 1; }
+          bash "$APP_DIR/scripts/announce.sh" "$TUNNEL_URL"
 
-      - name: Туннель
+      - name: Работа (бэкап каждые 10 минут, эстафета в конце)
         env:
           CLOUDFLARE_TUNNEL_TOKEN: ${{ secrets.CLOUDFLARE_TUNNEL_TOKEN }}
           CHAT_PUBLIC_URL: ${{ vars.CHAT_PUBLIC_URL }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-        run: |
-          curl -fsSL -o /tmp/cloudflared https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64
-          chmod +x /tmp/cloudflared
-          if [ -n "$CLOUDFLARE_TUNNEL_TOKEN" ]; then
-            TUNNEL_TOKEN="$CLOUDFLARE_TUNNEL_TOKEN" nohup /tmp/cloudflared tunnel --no-autoupdate run > /tmp/cloudflared.log 2>&1 &
-            URL="${CHAT_PUBLIC_URL:-(адрес, настроенный в Cloudflare)}"
-            sleep 5
-          else
-            nohup /tmp/cloudflared tunnel --no-autoupdate --url "http://127.0.0.1:$PORT" > /tmp/cloudflared.log 2>&1 &
-            URL=""
-            for i in $(seq 1 60); do
-              URL=$(grep -oE 'https://[a-z0-9-]+\.trycloudflare\.com' /tmp/cloudflared.log | head -1 || true)
-              [ -n "$URL" ] && break
-              sleep 1
-            done
-            [ -n "$URL" ] || { cat /tmp/cloudflared.log; echo "::error::Туннель не поднялся"; exit 1; }
-          fi
-          echo $! > /tmp/cloudflared.pid
-          UNTIL=$(date -u -d "@$SHUTDOWN_AT" '+%H:%M UTC')
-          {
-            echo "## 🟢 Агент-чат запущен"
-            echo ""
-            echo "**Адрес:** $URL"
-            echo ""
-            echo "Работает до $UNTIL, затем перезапустится сам (данные сохранятся)."
-          } >> "$GITHUB_STEP_SUMMARY"
-          echo "::notice title=Агент-чат::$URL"
-          if [ -n "$TELEGRAM_BOT_TOKEN" ] && [ -n "$TELEGRAM_CHAT_ID" ]; then
-            curl -fsS -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
-              --data-urlencode "chat_id=${TELEGRAM_CHAT_ID}" \
-              --data-urlencode "text=Агент-чат: $URL (до $UNTIL)" >/dev/null || echo "Telegram: не удалось отправить"
-          fi
-
-      - name: Работа (бэкап каждые 10 минут, эстафета в конце)
         run: |
           set +e
           last_backup=$(date +%s)
@@ -182,10 +155,14 @@ jobs:
             # Сервер упал — поднимаем снова.
             if ! kill -0 "$(cat /tmp/agent-chat.pid)" 2>/dev/null; then
               echo "::warning::Сервер остановился, перезапускаю"; tail -50 /tmp/agent-chat.log
-              (cd "$APP_DIR" && env -u GITHUB_TOKEN -u BACKUP_KEY nohup node --disable-warning=ExperimentalWarning server/index.js >> /tmp/agent-chat.log 2>&1 & echo $! > /tmp/agent-chat.pid)
+              (cd "$APP_DIR" && env -u GITHUB_TOKEN -u BACKUP_KEY -u TELEGRAM_BOT_TOKEN nohup node --disable-warning=ExperimentalWarning server/index.js >> /tmp/agent-chat.log 2>&1 & echo $! > /tmp/agent-chat.pid)
             fi
-            if ! kill -0 "$(cat /tmp/cloudflared.pid)" 2>/dev/null; then
-              echo "::warning::Туннель упал. При временном адресе после перезапуска он сменится."
+            # Туннель упал — открываем заново и сообщаем новый адрес.
+            if ! kill -0 "$(cat /tmp/tunnel.pid 2>/dev/null)" 2>/dev/null; then
+              echo "::warning::Туннель упал, открываю заново"
+              GITHUB_ENV=/tmp/tunnel.env bash "$APP_DIR/scripts/tunnel.sh" \
+                && NEW_URL=$(grep '^TUNNEL_URL=' /tmp/tunnel.env | tail -1 | cut -d= -f2-) \
+                && bash "$APP_DIR/scripts/announce.sh" "$NEW_URL"
             fi
             if [ $((now - last_backup)) -ge 600 ]; then
               bash "$APP_DIR/scripts/backup.sh" && last_backup=$now
@@ -205,7 +182,7 @@ jobs:
             kill -TERM "$(cat /tmp/agent-chat.pid)" 2>/dev/null || true
             for i in $(seq 1 30); do kill -0 "$(cat /tmp/agent-chat.pid)" 2>/dev/null || break; sleep 1; done
           fi
-          [ -f /tmp/cloudflared.pid ] && kill "$(cat /tmp/cloudflared.pid)" 2>/dev/null || true
+          [ -f /tmp/tunnel.pid ] && kill "$(cat /tmp/tunnel.pid)" 2>/dev/null || true
           if [ -f /tmp/agent-chat.restored ] && [ -d "$DATA_DIR" ] && [ -n "$BACKUP_KEY" ]; then
             bash "$APP_DIR/scripts/backup.sh"
           else
