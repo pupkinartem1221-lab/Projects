@@ -40,8 +40,10 @@ Workflow `.github/workflows/agent-chat.yml`:
 | `CLOUDFLARE_TUNNEL_TOKEN` | *необязательно:* постоянный адрес на своём домене (Cloudflare Zero Trust → Tunnels) |
 | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | *необязательно:* присылать в Telegram новую ссылку после каждого перезапуска |
 
-**Variables (там же):** `CHAT_PUBLIC_URL` — адрес при использовании своего туннеля.
-Чтобы остановить цепочку, создайте переменную `AGENT_CHAT_ENABLED=false`.
+**Variables (там же):**
+- `AGENT_CHAT_ENABLED=true` включает страховочный автозапуск по расписанию (каждые 30 минут). Ставьте после того, как первый ручной запуск прошёл успешно.
+- `AGENT_CHAT_ENABLED=false` останавливает всё, включая эстафету перезапусков.
+- `CHAT_PUBLIC_URL` — адрес при использовании своего туннеля.
 
 **Первый запуск:** Actions → *Agent Chat* → *Run workflow*. Ссылка на чат появится в отчёте о запуске (Summary).
 

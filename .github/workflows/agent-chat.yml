@@ -10,7 +10,8 @@
 #   CLOUDFLARE_TUNNEL_TOKEN   — необязательно: постоянный адрес через свой домен
 #   TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID — необязательно: присылать новую ссылку в Telegram
 # Переменные (там же → Variables):
-#   AGENT_CHAT_ENABLED = false — выключить цепочку перезапусков
+#   AGENT_CHAT_ENABLED = true  — включить страховочный автозапуск по расписанию
+#   AGENT_CHAT_ENABLED = false — выключить всё (и эстафету перезапусков)
 #   CHAT_PUBLIC_URL            — адрес при использовании CLOUDFLARE_TUNNEL_TOKEN
 
 name: Agent Chat
@@ -36,7 +37,10 @@ permissions:
 
 jobs:
   serve:
-    if: ${{ vars.AGENT_CHAT_ENABLED != 'false' }}
+    # Ручной запуск и эстафета работают, пока AGENT_CHAT_ENABLED != 'false'.
+    # Страховочное расписание включается только при AGENT_CHAT_ENABLED = 'true',
+    # чтобы до настройки секретов не было потока упавших запусков.
+    if: ${{ (github.event_name == 'workflow_dispatch' && vars.AGENT_CHAT_ENABLED != 'false') || vars.AGENT_CHAT_ENABLED == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 355
     env:
