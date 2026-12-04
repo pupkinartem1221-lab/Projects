@@ -487,6 +487,12 @@ export function activeRunsOf(owner) {
   for (const r of runs.values()) if (!r.done && r.owner === owner) n++;
   return n;
 }
+/** Задачи всех пользователей, кроме owner. */
+export function activeRunsExcept(owner) {
+  let n = 0;
+  for (const r of runs.values()) if (!r.done && r.owner !== owner) n++;
+  return n;
+}
 export function anyRunActive() {
   for (const r of runs.values()) if (!r.done) return true;
   return false;

@@ -16,6 +16,9 @@
 #   AGENT_CHAT_ENABLED = false — выключить всё (и эстафету перезапусков)
 #   CHAT_PUBLIC_URL            — адрес при использовании CLOUDFLARE_TUNNEL_TOKEN
 #   TELEGRAM_ALLOWED_USERS     — id пользователей Telegram через запятую, которым открыт бот
+#   TELEGRAM_OPEN_ACCESS       — false: бот только по приглашению (по умолчанию открыт всем)
+#   GUEST_RUNS_TOTAL           — одновременных задач у всех пользователей, кроме владельца (по умолчанию 4)
+#   USER_DAILY_LIMIT           — запросов в сутки на пользователя, кроме владельца (по умолчанию 100)
 
 name: Agent Chat
 
@@ -68,6 +71,10 @@ jobs:
       TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
       TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
       TELEGRAM_ALLOWED_USERS: ${{ vars.TELEGRAM_ALLOWED_USERS }}
+      # Открытый доступ к боту для всех (каждому своя база). Выключить: переменная TELEGRAM_OPEN_ACCESS = false.
+      TELEGRAM_OPEN_ACCESS: ${{ vars.TELEGRAM_OPEN_ACCESS || 'true' }}
+      GUEST_RUNS_TOTAL: ${{ vars.GUEST_RUNS_TOTAL || '4' }}
+      USER_DAILY_LIMIT: ${{ vars.USER_DAILY_LIMIT || '100' }}
       SANDBOX_CPUS: '2'
     steps:
       - name: Проверка секретов

@@ -66,7 +66,14 @@ export const config = {
     // Другие пользователи с отдельными учётными записями: id через запятую.
     allowed: (process.env.TELEGRAM_ALLOWED_USERS || '')
       .split(',').map((s) => s.trim()).filter((s) => /^\d{1,20}$/.test(s)),
+    // Открытый доступ: любой пользователь Telegram получает свою отдельную учётную запись без пароля и приглашения.
+    open: bool('TELEGRAM_OPEN_ACCESS', false),
     apiBase: (process.env.TELEGRAM_API_BASE || 'https://api.telegram.org').replace(/\/+$/, ''),
+  },
+  // Лимиты для пользователей, кроме владельца (защита ключа и сервера при открытом доступе).
+  limits: {
+    guestRunsTotal: int('GUEST_RUNS_TOTAL', 4, 1, 100), // одновременных задач у всех пользователей вместе
+    dailyRequests: int('USER_DAILY_LIMIT', 100, 1, 100000), // запросов к модели в сутки на пользователя
   },
   // Публичный адрес чата (для Mini App). Файл читается заново, если адрес меняется на лету.
   publicUrl: (process.env.PUBLIC_URL || '').trim().replace(/\/+$/, ''),

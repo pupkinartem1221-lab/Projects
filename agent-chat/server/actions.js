@@ -2,7 +2,9 @@
 import fs from 'node:fs';
 import { config } from './config.js';
 import { conversations, messages, userSettings, OWNER } from './store.js';
-import { sanitizeSettings, startRun as rawStartRun, activeRun, activeRunsOf } from './agent.js';
+import {
+  sanitizeSettings, startRun as rawStartRun, activeRun, activeRunsOf, activeRunsExcept,
+} from './agent.js';
 
 export const MODEL_RE = /^[A-Za-z0-9._\-/@:]{1,120}$/;
 export const MODES = new Set(['agent', 'chat']);
@@ -55,9 +57,25 @@ export function buildUserContent(b) {
 function assertCanRun(convId) {
   if (activeRun(convId)) throw httpError('Дождитесь окончания ответа или остановите его', 409);
   const c = conversations.get(convId);
-  if (c && c.owner !== OWNER && activeRunsOf(c.owner) >= MAX_PARALLEL) {
+  if (!c || c.owner === OWNER) return;
+  if (activeRunsOf(c.owner) >= MAX_PARALLEL) {
     throw httpError(`Одновременно можно выполнять не больше ${MAX_PARALLEL} задач`, 429);
   }
+  if (activeRunsExcept(OWNER) >= config.limits.guestRunsTotal) {
+    throw httpError('Сервер сейчас загружен. Попробуйте через пару минут.', 429);
+  }
+  const u = usageOf(c.owner);
+  if (u.n >= config.limits.dailyRequests) {
+    throw httpError(`Дневной лимит запросов исчерпан (${config.limits.dailyRequests}). Он обновится в полночь по UTC.`, 429);
+  }
+  userSettings.set(c.owner, 'usage', { day: u.day, n: u.n + 1 });
+}
+
+/** Сколько запросов пользователь сделал сегодня (сутки по UTC). */
+export function usageOf(owner) {
+  const day = new Date().toISOString().slice(0, 10);
+  const u = userSettings.get(owner, 'usage', null);
+  return { day, n: u?.day === day ? Number(u.n) || 0 : 0, limit: owner === OWNER ? null : config.limits.dailyRequests };
 }
 const startRun = (convId) => rawStartRun(convId);
 

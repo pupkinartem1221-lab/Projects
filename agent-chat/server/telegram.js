@@ -14,7 +14,7 @@ import * as sandbox from './sandbox.js';
 import { passwordMatches, loginBlockedFor, recordLoginFailure, recordLoginSuccess } from './security.js';
 import {
   createConversation, buildUserContent, postMessage, regenerate, editAndResend, continueConversation, exportMarkdown,
-  publicUrl, defaults, saveDefaults,
+  publicUrl, defaults, saveDefaults, usageOf,
 } from './actions.js';
 
 const T = config.telegram;
@@ -74,6 +74,8 @@ export function verifyInitData(initData) {
   if (!user?.id) return { ok: false, error: 'Нет пользователя Telegram' };
   const userId = userIdFor(user.id);
   if (!userId) return { ok: false, error: 'Доступ закрыт. Попросите у владельца приглашение в бота.' };
+  // Открытый доступ: пользователь, впервые открывший приложение, появляется в списке пользователей.
+  if (T.open && userId !== OWNER && !memberTgIds().has(String(user.id))) addMember(user.id, [user.first_name, user.last_name].filter(Boolean).join(' ') || user.username);
   return { ok: true, user, userId };
 }
 
@@ -93,9 +95,11 @@ export function userIdFor(tgId) {
   const id = String(tgId);
   if (!/^\d{1,20}$/.test(id)) return null;
   if (ownerTgIds().has(id)) return OWNER;
-  if (memberTgIds().has(id)) return `tg:${id}`;
+  if (strSet('tg_blocked').has(id)) return null; // заблокирован владельцем
+  if (memberTgIds().has(id) || T.open) return `tg:${id}`; // открытый доступ: своя учётная запись каждому
   return null;
 }
+export const isOpen = () => T.open;
 export const isAllowed = (tgId) => !!userIdFor(tgId);
 const isOwnerTg = (tgId) => userIdFor(tgId) === OWNER;
 
@@ -108,8 +112,10 @@ function addMember(tgId, name) {
   const joined = store.get('tg_joined', {}) || {};
   if (!joined[String(tgId)]) { joined[String(tgId)] = Date.now(); store.set('tg_joined', joined); }
 }
-function revoke(tgId) {
+/** Отозвать доступ. При открытом доступе — заблокировать (иначе человек снова вошёл бы сам). */
+function revoke(tgId, { block = T.open } = {}) {
   const id = String(tgId);
+  if (block) { const b = strSet('tg_blocked'); b.add(id); saveSet('tg_blocked', b); }
   const o = strSet('tg_owner_links'); o.delete(id); saveSet('tg_owner_links', o);
   const m = strSet('tg_members'); m.delete(id); saveSet('tg_members', m);
   sessions.deleteForUser(`tg:${id}`); // Mini App этого пользователя сразу теряет доступ
@@ -581,7 +587,7 @@ function viewHome(uid) {
     [{ text: 'Настройки', cb: 'v:set' }, { text: 'Память', cb: 'v:mem:0' }],
     [{ text: 'Аккаунт', cb: 'v:acc' }, { text: 'Помощь', cb: 'v:help' }],
   );
-  if (owner === OWNER) rows.push([{ text: 'Пользователи', cb: 'v:users' }, { text: 'Пригласить', cb: 'invite' }]);
+  if (owner === OWNER) rows.push(T.open ? [{ text: 'Пользователи', cb: 'v:users' }] : [{ text: 'Пользователи', cb: 'v:users' }, { text: 'Пригласить', cb: 'invite' }]);
   return { html: lines.join('\n'), rows };
 }
 
@@ -852,6 +858,7 @@ function viewAccount(uid) {
     `Размер базы: ${fmtSize(stats.bytes)}`,
     owner === OWNER ? 'База: общая с браузером (вход по паролю)' : 'База: личная, другие пользователи её не видят',
     `Сейчас выполняется задач: ${runs}`,
+    ...(owner === OWNER ? [] : [`Запросов сегодня: ${usageOf(owner).n} из ${usageOf(owner).limit}`]),
     `Входов в приложение: ${sessions.countForUser(owner)}`,
     '',
     '<b>По умолчанию для новых чатов</b>',
@@ -867,7 +874,7 @@ function viewAccount(uid) {
     [{ text: 'Выйти из приложения везде', cb: 'sx' }],
     [{ text: owner === OWNER ? 'Удалить все чаты и память' : 'Удалить все мои данные', cb: 'wipe' }],
   ];
-  if (!(owner === OWNER && String(uid) === String(config.telegram.ownerId))) rows.push([{ text: 'Выйти из бота', cb: 'bye' }]);
+  if (!T.open && !(owner === OWNER && String(uid) === String(config.telegram.ownerId))) rows.push([{ text: 'Выйти из бота', cb: 'bye' }]);
   rows.push([APP_BTN('/')], [BACK]);
   return { html: lines.join('\n'), rows };
 }
@@ -877,9 +884,11 @@ function viewUsers(uid) {
   const names = store.get('tg_names', {}) || {};
   const ids = [...memberTgIds()];
   const fixed = new Set(T.allowed);
-  const rows = ids.map((id) => [{ text: `${names[id] || id}${fixed.has(id) ? ' (из настроек)' : ''}`.slice(0, 60), cb: `us:${id}` }]);
-  rows.push([{ text: 'Пригласить', cb: 'invite' }, BACK]);
-  return { html: `<b>Пользователи</b> · ${ids.length}\n\n${ids.length ? 'У каждого своя база: чаты, файлы и память. Нажмите на пользователя, чтобы посмотреть его или отозвать доступ.' : 'Других пользователей нет.'}`, rows };
+  const rows = ids.slice(0, 40).map((id) => [{ text: `${names[id] || id}${fixed.has(id) ? ' (из настроек)' : ''}`.slice(0, 60), cb: `us:${id}` }]);
+  for (const id of [...strSet('tg_blocked')].slice(0, 20)) rows.push([{ text: `${names[id] || id} · заблокирован · разблокировать`.slice(0, 60), cb: `ub:${id}` }]);
+  rows.push(T.open ? [BACK] : [{ text: 'Пригласить', cb: 'invite' }, BACK]);
+  const mode = T.open ? 'Доступ открыт для всех: новые пользователи регистрируются сами.\n\n' : '';
+  return { html: `<b>Пользователи</b> · ${ids.length}\n\n${mode}${ids.length ? 'У каждого своя база: чаты, файлы и память. Нажмите на пользователя, чтобы посмотреть его или отозвать доступ.' : 'Других пользователей нет.'}`, rows };
 }
 function viewUser(uid, id) {
   if (!isOwnerTg(uid) || !memberTgIds().has(String(id))) return null;
@@ -896,7 +905,7 @@ function viewUser(uid, id) {
     '',
     '<i>Содержимое чужих чатов недоступно даже владельцу.</i>',
   ].filter((x, i) => x || i !== 2).join('\n');
-  return { html, rows: [[{ text: 'Отозвать доступ', cb: `rv:${id}` }], [{ text: '‹ Пользователи', cb: 'v:users' }, BACK]] };
+  return { html, rows: [[{ text: T.open ? 'Заблокировать' : 'Отозвать доступ', cb: `rv:${id}` }], [{ text: '‹ Пользователи', cb: 'v:users' }, BACK]] };
 }
 
 async function show(chatId, uid, view, editId = null) {
@@ -1190,7 +1199,15 @@ async function onMessage(msg) {
     return show(chatId, uid, 'home');
   }
   if (!isAllowed(uid)) {
+    if (strSet('tg_blocked').has(String(uid))) return send(chatId, 'Доступ к боту для вас закрыт.');
     return send(chatId, 'Это приватный бот. Доступ — по приглашению владельца.');
+  }
+  // Открытый доступ: новый пользователь регистрируется сам при первом сообщении.
+  if (T.open && !isOwnerTg(uid) && !memberTgIds().has(String(uid))) {
+    addMember(uid, tgName(msg.from));
+    rememberProfile(uid, msg.from);
+    await send(chatId, '<b>Добро пожаловать!</b>\n\nЭто ИИ-агент: он пишет и запускает код, работает с файлами и ищет в интернете. У вас своя отдельная база: ваши чаты, файлы и память видите только вы.\n\nПросто напишите задачу.');
+    if (cmd === '/start' || !text) return show(chatId, uid, 'home');
   }
   rememberProfile(uid, msg.from);
 
@@ -1211,6 +1228,7 @@ async function onMessage(msg) {
     }
     case '/account': case '/me': return show(chatId, uid, 'acc');
     case '/logout':
+      if (T.open && !isOwnerTg(uid)) return ui(chatId, 'Бот открыт для всех, выходить не нужно. Чтобы удалить свои данные, откройте Аккаунт.', [[{ text: 'Аккаунт', cb: 'v:acc' }]]);
       return ui(chatId, 'Выйти из бота? Чтобы вернуться, понадобится новое приглашение или пароль. Ваши данные сохранятся.', [[{ text: 'Выйти', cb: 'byey' }, { text: 'Отмена', cb: 'v:home' }]]);
     case '/invite': {
       if (!isOwnerTg(uid)) return send(chatId, 'Приглашать может только владелец.');
@@ -1549,6 +1567,7 @@ async function onCallback(q) {
     }
     case 'bye': answer(); return ui(chatId, 'Выйти из бота? Чтобы вернуться, понадобится новое приглашение или пароль. Ваши данные сохранятся.', [[{ text: 'Выйти', cb: 'byey' }, { text: 'Отмена', cb: 'v:acc' }]], msgId);
     case 'byey':
+      if (T.open && owner !== OWNER) return answer('Бот открыт для всех, выходить не нужно', true);
       if (owner === OWNER && String(uid) === String(config.telegram.ownerId)) return answer('Владелец из настроек не может выйти', true);
       revoke(uid);
       setUserState(uid, { conv: null });
@@ -1566,11 +1585,18 @@ async function onCallback(q) {
       answer();
       return ui(chatId, v.html, v.rows, msgId);
     }
+    case 'ub': {
+      if (!isOwnerTg(uid)) return answer('Нет доступа');
+      const b = strSet('tg_blocked'); b.delete(String(arg)); saveSet('tg_blocked', b);
+      answer('Разблокирован');
+      return show(chatId, uid, 'users', msgId);
+    }
     case 'rv': {
       if (!isOwnerTg(uid)) return answer('Нет доступа');
+      if (ownerTgIds().has(String(arg))) return answer('Владельца заблокировать нельзя', true);
       if (T.allowed.includes(arg)) return answer('Этот пользователь задан в TELEGRAM_ALLOWED_USERS — уберите его оттуда', true);
       revoke(arg);
-      answer('Доступ отозван');
+      answer(T.open ? 'Заблокирован' : 'Доступ отозван');
       return show(chatId, uid, 'users', msgId);
     }
     default: return answer();
@@ -1636,7 +1662,7 @@ export async function start() {
       ['account', 'Мой аккаунт'], ['stop', 'Остановить ответ'], ['retry', 'Ответить заново'], ['help', 'Помощь'],
     ].map(([command, description]) => ({ command, description })),
   }).catch(() => {});
-  await call('setMyDescription', { description: 'Личный ИИ-агент: пишет и запускает код, работает с файлами, ищет в интернете. Доступ по приглашению.' }).catch(() => {});
+  await call('setMyDescription', { description: `ИИ-агент: пишет и запускает код, работает с файлами, ищет в интернете.${T.open ? ' У каждого пользователя свои чаты и данные.' : ' Доступ по приглашению.'}` }).catch(() => {});
   await call('setMyShortDescription', { short_description: 'Личный ИИ-агент' }).catch(() => {});
   syncMenu();
   const menuTimer = setInterval(syncMenu, 20000);
