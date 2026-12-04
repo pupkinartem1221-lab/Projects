@@ -19,7 +19,7 @@ export function parseCookies(header) {
 
 export function passwordMatches(input) {
   if (typeof input !== 'string' || !config.password) return false;
-  const a = crypto.createHash('sha256').update(input, 'utf8').digest();
+  const a = crypto.createHash('sha256').update(input.trim(), 'utf8').digest();
   const b = crypto.createHash('sha256').update(config.password, 'utf8').digest();
   return crypto.timingSafeEqual(a, b);
 }

@@ -34,7 +34,7 @@ export const config = {
   defaultModel: process.env.DEFAULT_MODEL || 'qwen/qwen3.8-27b',
   titleModel: process.env.TITLE_MODEL || 'deepseek-ai/deepseek-v4-flash',
 
-  password: process.env.APP_PASSWORD || '',
+  password: normalizePassword(process.env.APP_PASSWORD || ''),
   allowNoAuth: bool('ALLOW_NO_AUTH', false),
   cookieSecure: process.env.COOKIE_SECURE ? bool('COOKIE_SECURE', false) : null, // null = авто
   sessionDays: int('SESSION_DAYS', 30, 1, 365),
@@ -74,4 +74,13 @@ export function validateConfig() {
     problems.push('ALLOW_NO_AUTH разрешён только при HOST=127.0.0.1.');
   }
   return problems;
+}
+
+// Убирает то, что часто случайно попадает в секрет при копировании:
+// пробелы и переводы строк по краям, кавычки, обратные апострофы и префикс «APP_PASSWORD=».
+export function normalizePassword(v) {
+  let s = String(v).trim();
+  s = s.replace(/^APP_PASSWORD\s*[=:]\s*/i, '').trim();
+  while (s.length > 1 && /^["'`]/.test(s) && s[0] === s[s.length - 1]) s = s.slice(1, -1).trim();
+  return s;
 }
