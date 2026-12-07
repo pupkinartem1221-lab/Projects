@@ -482,17 +482,6 @@ export function activeRun(convId) {
   const r = runs.get(convId);
   return r && !r.done ? r : null;
 }
-export function activeRunsOf(owner) {
-  let n = 0;
-  for (const r of runs.values()) if (!r.done && r.owner === owner) n++;
-  return n;
-}
-/** Задачи всех пользователей, кроме owner. */
-export function activeRunsExcept(owner) {
-  let n = 0;
-  for (const r of runs.values()) if (!r.done && r.owner !== owner) n++;
-  return n;
-}
 export function anyRunActive() {
   for (const r of runs.values()) if (!r.done) return true;
   return false;
@@ -536,7 +525,12 @@ export function stopAllRuns() {
   for (const r of runs.values()) if (!r.done) r.abort.abort();
 }
 
+let draining = false;
+/** Тихий перезапуск: новые задачи больше не принимаем. */
+export function setDraining() { draining = true; }
+
 export function startRun(convId) {
+  if (draining) throw Object.assign(new Error('Сервер перезапускается, повторите через пару минут'), { status: 503 });
   if (activeRun(convId)) throw Object.assign(new Error('В этом чате уже идёт ответ'), { status: 409 });
   let active = 0;
   for (const r of runs.values()) if (!r.done) active++;

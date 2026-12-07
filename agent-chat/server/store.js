@@ -44,7 +44,7 @@ function columns(d, table) {
 if (!columns(db, 'sessions').includes('user_id')) db.exec("ALTER TABLE sessions ADD COLUMN user_id TEXT NOT NULL DEFAULT 'owner'");
 
 export const OWNER = 'owner';
-export const isUserId = (u) => u === OWNER || /^tg:\d{1,20}$/.test(String(u));
+export const isUserId = (u) => u === OWNER;
 
 const now = () => Date.now();
 const j = (v) => JSON.stringify(v ?? null);
@@ -60,12 +60,9 @@ export const isId = (s) => typeof s === 'string' && /^[A-Za-z0-9_-]{16}$/.test(s
 export const usersDir = path.join(config.dataDir, 'users');
 fs.mkdirSync(usersDir, { recursive: true, mode: 0o700 });
 
-// 'owner' → owner.db, 'tg:123' → tg-123.db. Имя строится только из проверенного id.
-const fileOf = (owner) => path.join(usersDir, `${String(owner).replace(':', '-')}.db`);
-const ownerOfFile = (f) => {
-  const m = /^(owner|tg-\d{1,20})\.db$/.exec(f);
-  return m ? m[1].replace('-', ':') : null;
-};
+// Пользователь один — владелец: его данные в users/owner.db.
+const fileOf = (owner) => path.join(usersDir, `${String(owner)}.db`);
+const ownerOfFile = (f) => (f === 'owner.db' ? OWNER : null);
 
 const USER_SCHEMA = `
 CREATE TABLE IF NOT EXISTS conversations (
@@ -448,7 +445,7 @@ export const sessions = {
     const r = db.prepare('SELECT expires_at, user_id FROM sessions WHERE token_hash = ?').get(hashToken(token));
     return r && r.expires_at > now() ? r.user_id : null;
   },
-  /** Откуда создана сессия (например telegram:<id>) — для действующей сессии. */
+  /** Откуда создана сессия (User-Agent) — для действующей сессии. */
   agentOf(token) {
     if (typeof token !== 'string' || token.length < 20 || token.length > 100) return null;
     const r = db.prepare('SELECT expires_at, user_agent FROM sessions WHERE token_hash = ?').get(hashToken(token));
@@ -459,6 +456,11 @@ export const sessions = {
   deleteForUser: (userId) => db.prepare('DELETE FROM sessions WHERE user_id = ?').run(String(userId)),
   purgeExpired: () => db.prepare('DELETE FROM sessions WHERE expires_at < ?').run(now()),
 };
+
+/** Удаляет сессии всех, кроме владельца (остались от прежних версий с гостевым доступом). */
+export function purgeForeignSessions() {
+  return db.prepare('DELETE FROM sessions WHERE user_id IS NOT NULL AND user_id != ?').run(OWNER).changes;
+}
 
 export function checkpoint() {
   try { db.exec('PRAGMA wal_checkpoint(TRUNCATE)'); } catch { /* ignore */ }

@@ -29,7 +29,7 @@ if (fs.existsSync(main)) { bytes += snap(main, path.join(outDir, 'agent-chat.db'
 const users = path.join(dataDir, 'users');
 if (fs.existsSync(users)) {
   for (const f of fs.readdirSync(users)) {
-    if (!/^(owner|tg-\d{1,20})\.db$/.test(f)) continue;
+    if (f !== 'owner.db') continue;
     bytes += snap(path.join(users, f), path.join(outDir, 'users', f));
     n++;
   }

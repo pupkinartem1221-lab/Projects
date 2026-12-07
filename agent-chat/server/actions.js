@@ -1,20 +1,14 @@
-// Общие действия с чатами: их используют и HTTP API, и Telegram-бот.
+// Общие действия с чатами (HTTP API).
 import fs from 'node:fs';
 import { config } from './config.js';
-import { conversations, messages, userSettings, OWNER } from './store.js';
-import {
-  sanitizeSettings, startRun as rawStartRun, activeRun, activeRunsOf, activeRunsExcept,
-} from './agent.js';
+import { conversations, messages, userSettings } from './store.js';
+import { sanitizeSettings, startRun as rawStartRun, activeRun } from './agent.js';
 
 export const MODEL_RE = /^[A-Za-z0-9._\-/@:]{1,120}$/;
 export const MODES = new Set(['agent', 'chat']);
 const IMG_RE = /^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/;
 
 const httpError = (message, status) => Object.assign(new Error(message), { status });
-
-// Лимиты на одного пользователя (кроме владельца сервиса): защита от перерасхода ресурсов.
-const MAX_CONVS = 300;
-const MAX_PARALLEL = 2;
 
 // Настройки по умолчанию хранятся в базе самого пользователя.
 export function saveDefaults(owner, value) { userSettings.set(owner, 'defaults', value); }
@@ -29,7 +23,6 @@ export function defaults(owner) {
 }
 
 export function createConversation(owner, b = {}) {
-  if (owner !== OWNER && conversations.count(owner) >= MAX_CONVS) throw httpError(`Достигнут лимит чатов (${MAX_CONVS}). Удалите старые.`, 400);
   const d = defaults(owner);
   return conversations.create({
     owner,
@@ -56,27 +49,8 @@ export function buildUserContent(b) {
 // Проверяем до любых изменений истории, чтобы отказ не оставлял «висящих» сообщений.
 function assertCanRun(convId) {
   if (activeRun(convId)) throw httpError('Дождитесь окончания ответа или остановите его', 409);
-  const c = conversations.get(convId);
-  if (!c || c.owner === OWNER) return;
-  if (activeRunsOf(c.owner) >= MAX_PARALLEL) {
-    throw httpError(`Одновременно можно выполнять не больше ${MAX_PARALLEL} задач`, 429);
-  }
-  if (activeRunsExcept(OWNER) >= config.limits.guestRunsTotal) {
-    throw httpError('Сервер сейчас загружен. Попробуйте через пару минут.', 429);
-  }
-  const u = usageOf(c.owner);
-  if (u.n >= config.limits.dailyRequests) {
-    throw httpError(`Дневной лимит запросов исчерпан (${config.limits.dailyRequests}). Он обновится в полночь по UTC.`, 429);
-  }
-  userSettings.set(c.owner, 'usage', { day: u.day, n: u.n + 1 });
 }
 
-/** Сколько запросов пользователь сделал сегодня (сутки по UTC). */
-export function usageOf(owner) {
-  const day = new Date().toISOString().slice(0, 10);
-  const u = userSettings.get(owner, 'usage', null);
-  return { day, n: u?.day === day ? Number(u.n) || 0 : 0, limit: owner === OWNER ? null : config.limits.dailyRequests };
-}
 const startRun = (convId) => rawStartRun(convId);
 
 export function postMessage(convId, content) {

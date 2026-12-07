@@ -68,8 +68,7 @@ function textOf(content) {
 function imagesOf(content) {
   return Array.isArray(content) ? content.filter((p) => p.type === 'image_url').map((p) => p.image_url.url) : [];
 }
-const tg = () => window.Telegram?.WebApp;
-const haptic = (kind = 'light') => { try { tg()?.HapticFeedback?.impactOccurred(kind); } catch { /* нет */ } };
+const haptic = (kind = 'light') => { try { navigator.vibrate?.(kind === 'medium' ? 14 : 8); } catch { /* нет */ } };
 
 // ====================== Markdown ======================
 marked.use({ gfm: true, breaks: false });
@@ -175,11 +174,9 @@ function cachedMarkdown(key, text) {
   return node.cloneNode(true);
 }
 
-// ====================== Telegram Mini App ======================
-const inTelegram = /tgWebAppData=/.test(location.hash) || sessionStorage.getItem('ac_tg') === '1';
-// В браузере токен живёт в localStorage (нужен для перехода на новый адрес сервера),
-// в Mini App — только до закрытия окна.
-const tokenStore = inTelegram ? sessionStorage : localStorage;
+// ====================== Токен входа ======================
+// Токен живёт в localStorage: он нужен для перехода на новый адрес сервера.
+const tokenStore = localStorage;
 // Переход со старого адреса: токен приезжает во фрагменте ссылки, сразу убираем его из адреса.
 (() => {
   const m = /(?:^#|&)ac_handoff=([A-Za-z0-9_-]{20,100})/.exec(location.hash);
@@ -188,68 +185,10 @@ const tokenStore = inTelegram ? sessionStorage : localStorage;
     const rest = location.hash.replace(/(^#|&)ac_handoff=[^&]*/, '$1').replace(/^#&/, '#').replace(/&$/, '');
     history.replaceState(null, '', location.pathname + location.search + (rest === '#' ? '' : rest));
   }
-  if (/tgWebAppData=/.test(location.hash)) sessionStorage.setItem('ac_tghash', location.hash);
 })();
 let token = tokenStore.getItem('ac_token') || '';
 
-function loadScript(src) {
-  return new Promise((resolve, reject) => {
-    const s = document.createElement('script');
-    s.src = src;
-    s.onload = resolve;
-    s.onerror = () => reject(new Error('script'));
-    document.head.append(s);
-  });
-}
-
-async function initTelegram() {
-  if (!inTelegram) return;
-  try { await loadScript('https://telegram.org/js/telegram-web-app.js'); } catch { return; }
-  const app = tg();
-  if (!app?.initData) return;
-  sessionStorage.setItem('ac_tg', '1');
-  document.documentElement.classList.add('tg');
-  app.ready();
-  try { app.expand(); app.disableVerticalSwipes?.(); } catch { /* старый клиент */ }
-  const applyInsets = () => {
-    const s = app.safeAreaInset || {};
-    const c = app.contentSafeAreaInset || {};
-    document.documentElement.style.setProperty('--tg-safe-top', `${(s.top || 0) + (c.top || 0)}px`);
-    document.documentElement.style.setProperty('--tg-safe-bottom', `${(s.bottom || 0) + (c.bottom || 0)}px`);
-  };
-  applyInsets();
-  app.onEvent?.('safeAreaChanged', applyInsets);
-  app.onEvent?.('contentSafeAreaChanged', applyInsets);
-  app.BackButton?.onClick(() => backAction());
-  if (!token) {
-    try {
-      const r = await fetch('/api/tg-auth', {
-        method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'agent-chat' },
-        body: JSON.stringify({ initData: app.initData }),
-      });
-      const d = await r.json().catch(() => ({}));
-      if (r.ok && d.token) { token = d.token; tokenStore.setItem('ac_token', token); } else {
-        $('#login-tg').classList.remove('hidden');
-        $('#login-tg').textContent = d.error || 'Не удалось войти через Telegram.';
-      }
-    } catch { /* покажем обычный вход */ }
-  }
-}
-
-function syncBackButton() {
-  const app = tg();
-  if (!app?.BackButton) return;
-  const need = !$('#modal').classList.contains('hidden') || $('#sidebar').classList.contains('open')
-    || !$('#model-pop').classList.contains('hidden') || (!$('#files-panel').classList.contains('hidden') && innerWidth <= 1180);
-  if (need) app.BackButton.show(); else app.BackButton.hide();
-}
-function backAction() {
-  if (!$('#modal').classList.contains('hidden')) closeModal(null);
-  else if (!$('#model-pop').classList.contains('hidden')) closeModelPop();
-  else if ($('#sidebar').classList.contains('open')) closeSidebar();
-  else if (!$('#files-panel').classList.contains('hidden')) $('#files-close').click();
-  syncBackButton();
-}
+function syncBackButton() { /* кнопка «Назад» есть только в приложении */ }
 
 // ====================== API ======================
 let connectionLost = false;
@@ -305,7 +244,6 @@ const state = {
 // Интерфейс всегда тёмный.
 function applyTheme() {
   document.documentElement.dataset.theme = 'dark';
-  try { tg()?.setHeaderColor?.('#000000'); tg()?.setBackgroundColor?.('#000000'); tg()?.setBottomBarColor?.('#000000'); } catch { /* старый клиент */ }
 }
 applyTheme();
 
@@ -448,7 +386,7 @@ function onConnectionLost() {
   }, 4000);
   // Если сервер не вернулся быстро — значит, перезапуск: ищем новый адрес.
   clearTimeout(relocTimer);
-  relocTimer = setTimeout(() => window.ACRelocate?.watch({ onBack: connectionBack, telegram: inTelegram }), 8000);
+  relocTimer = setTimeout(() => window.ACRelocate?.watch({ onBack: connectionBack }), 8000);
 }
 // Тихая проверка связи: если сервер исчез, пока страница просто открыта, узнаем об этом сразу.
 setInterval(async () => {
@@ -1345,7 +1283,7 @@ function closeStream() {
   if (state.stream) { state.stream.abort(); state.stream = null; }
 }
 
-/** Поток событий ответа (SSE через fetch: можно передать токен Mini App в заголовке). */
+/** Поток событий ответа (SSE через fetch: токен передаётся в заголовке). */
 async function openStream(from) {
   closeStream();
   const ctrl = new AbortController();
@@ -1665,21 +1603,9 @@ window.addEventListener('drop', (e) => {
 
 // ====================== Скачивание ======================
 /**
- * В браузере — обычное скачивание (по билету, если вход по токену).
- * В Telegram файл присылает бот в чат: адрес сервера нигде не показывается.
+ * Обычное скачивание (по билету, если вход по токену).
  */
 async function download(apiPath, query = {}, fileName = '') {
-  const tgm = inTelegram && /^\/api\/conversations\/([\w-]{16})\/(download|archive|export)$/.exec(apiPath);
-  if (tgm) {
-    const kind = { download: 'file', archive: 'archive', export: 'export' }[tgm[2]];
-    toast('Отправляю в чат с ботом…');
-    try {
-      await api(`/conversations/${tgm[1]}/tg-send`, { method: 'POST', body: { kind, path: query.path } });
-      toast(`Файл «${fileName || 'файл'}» отправлен в чат с ботом`);
-      haptic();
-    } catch (e) { toast(e.message, 'error'); }
-    return;
-  }
   const qs = new URLSearchParams(query);
   if (token) {
     try {
@@ -1988,4 +1914,5 @@ async function boot(reconnect = false) {
   requestAnimationFrame(moveIndicator);
 }
 
-initTelegram().finally(() => { applyTheme(); boot(); });
+applyTheme();
+boot();

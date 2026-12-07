@@ -8,8 +8,8 @@
   --ease: cubic-bezier(.2, .8, .2, 1);
   --sidebar-w: 280px;
   --files-w: 340px;
-  --safe-top: max(env(safe-area-inset-top, 0px), var(--tg-safe-top, 0px));
-  --safe-bottom: max(env(safe-area-inset-bottom, 0px), var(--tg-safe-bottom, 0px));
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
 }
 [data-theme="dark"], :root {
   color-scheme: dark;
@@ -134,7 +134,6 @@ input[type="checkbox"] { accent-color: var(--accent-2); width: 16px; height: 16p
 .login-mark { width: 76px; height: 76px; margin: 0 auto 4px; border-radius: 24px; display: grid; place-items: center; background: var(--surface-2); border: 1px solid var(--border); position: relative; box-shadow: inset 0 1px 0 rgba(255, 255, 255, .05); }
 .login-mark::before { content: ""; position: absolute; inset: -1px; border-radius: 24px; padding: 1px; background: var(--grad); -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); -webkit-mask-composite: xor; mask-composite: exclude; opacity: .7; }
 .login-mark .mark { width: 42px; height: 42px; animation: breathe 4s ease-in-out infinite; }
-.login-tg { font-size: 13px; color: var(--muted); }
 @keyframes breathe { 50% { transform: scale(1.06) rotate(6deg); } }
 @keyframes rise { from { opacity: 0; transform: translateY(14px) scale(.98); } }
 
@@ -498,9 +497,6 @@ input[type="checkbox"] { accent-color: var(--accent-2); width: 16px; height: 16p
   *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
 }
 
-/* Telegram Mini App */
-.tg .backdrop-art { display: none; }
-.tg #btn-logout { display: none; }
 .composer textarea:focus-visible { outline: none; }
 .reasoning + .reasoning, .step > .reasoning:only-child { margin-bottom: 4px; }
 

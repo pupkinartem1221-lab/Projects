@@ -46,8 +46,8 @@ export function clearSessionCookie(req, res) {
   res.setHeader('Set-Cookie', `${COOKIE}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0${isHttps(req) ? '; Secure' : ''}`);
 }
 
-// Токен в заголовке Authorization — для Telegram Mini App: во встроенном окне
-// Telegram Web (iframe) браузер не отправляет cookie сайта.
+// Токен в заголовке Authorization — так входит Android-приложение «AI agent»
+// (и веб-интерфейс после перехода на новый адрес сервера).
 export function bearerToken(req) {
   const m = /^Bearer ([A-Za-z0-9_-]{20,100})$/.exec(req.headers.authorization || '');
   return m ? m[1] : null;
@@ -57,8 +57,8 @@ export function bearerToken(req) {
 export function userOf(req) {
   if (!config.password && config.allowNoAuth) return OWNER;
   const bearer = bearerToken(req);
-  if (bearer) return sessions.userOf(bearer);
-  return sessions.userOf(parseCookies(req.headers.cookie)[COOKIE]);
+  const u = bearer ? sessions.userOf(bearer) : sessions.userOf(parseCookies(req.headers.cookie)[COOKIE]);
+  return u === OWNER ? u : null;
 }
 export const isAuthenticated = (req) => !!userOf(req);
 
@@ -139,7 +139,7 @@ const LOCATOR_ORIGIN = (() => {
 export function securityHeaders(req, res, next) {
   res.setHeader('Content-Security-Policy', [
     "default-src 'self'",
-    "script-src 'self' https://telegram.org",
+    "script-src 'self'",
     "style-src 'self'",
     "img-src 'self' data: blob:",
     "font-src 'self'",
@@ -151,8 +151,8 @@ export function securityHeaders(req, res, next) {
     "object-src 'none'",
     "base-uri 'none'",
     "form-action 'self'",
-    // Telegram Web открывает Mini App во фрейме; остальным сайтам встраивать нельзя.
-    "frame-ancestors https://web.telegram.org",
+    // Встраивать чат во фреймы чужих сайтов нельзя (clickjacking).
+    "frame-ancestors 'none'",
   ].join('; '));
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'no-referrer');

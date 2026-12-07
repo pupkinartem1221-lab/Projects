@@ -1,0 +1,1 @@
+{"conversation":{"id":"v8Avslmh_Af2vI4p","title":"Тест","mode":"chat","model":"qwen/qwen3.8-27b","settings":{"temperature":null,"max_tokens":16000,"reasoning_effort":"default","system_prompt":"","network":true,"max_steps":60},"pinned":true,"created_at":1796664995798,"updated_at":1796664996242,"owner":"owner"}}

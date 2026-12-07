@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Системные сертификаты. Открытый HTTP разрешён на уровне платформы, но приложение само
+     принимает http:// только для своего компьютера и локальной сети (Api.isLocalHost);
+     адреса из канала автопоиска — только https://. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors><certificates src="system" /></trust-anchors>
+    </base-config>
+</network-security-config>

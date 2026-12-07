@@ -1,0 +1,1 @@
+{"models":[{"id":"qwen/qwen3.8-27b","owned_by":"qwen"},{"id":"deepseek-ai/deepseek-v4-flash","owned_by":"deepseek"},{"id":"openai/gpt-oss-120b","owned_by":"openai"}],"default":"qwen/qwen3.8-27b"}

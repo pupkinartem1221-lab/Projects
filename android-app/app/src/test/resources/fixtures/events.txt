@@ -1,0 +1,58 @@
+: ok
+
+data: {"seq":0,"type":"run_start","data":{"runId":"mxdjy76s8qzru"}}
+
+data: {"seq":1,"type":"assistant_start","data":{"step":0}}
+
+data: {"seq":2,"type":"delta","data":{"reasoning":"Пользователь "}}
+
+data: {"seq":3,"type":"delta","data":{"reasoning":"просит "}}
+
+data: {"seq":4,"type":"delta","data":{"reasoning":"пример. "}}
+
+data: {"seq":5,"type":"delta","data":{"reasoning":"Подумаю... "}}
+
+data: {"seq":6,"type":"delta","data":{"content":"Привет"}}
+
+data: {"seq":7,"type":"delta","data":{"content":"! Вот "}}
+
+data: {"seq":8,"type":"delta","data":{"content":"**прим"}}
+
+data: {"seq":9,"type":"delta","data":{"content":"ер** к"}}
+
+data: {"seq":10,"type":"delta","data":{"content":"ода:\n\n"}}
+
+data: {"seq":11,"type":"delta","data":{"content":"```pyt"}}
+
+data: {"seq":12,"type":"delta","data":{"content":"hon\npr"}}
+
+data: {"seq":13,"type":"delta","data":{"content":"int(\"h"}}
+
+data: {"seq":14,"type":"delta","data":{"content":"ello\")"}}
+
+data: {"seq":15,"type":"delta","data":{"content":"\n```\n\n"}}
+
+data: {"seq":16,"type":"delta","data":{"content":"- пунк"}}
+
+data: {"seq":17,"type":"delta","data":{"content":"т 1\n- "}}
+
+data: {"seq":18,"type":"delta","data":{"content":"пункт "}}
+
+data: {"seq":19,"type":"delta","data":{"content":"2\n\n| A"}}
+
+data: {"seq":20,"type":"delta","data":{"content":" | B |"}}
+
+data: {"seq":21,"type":"delta","data":{"content":"\n|---|"}}
+
+data: {"seq":22,"type":"delta","data":{"content":"---|\n|"}}
+
+data: {"seq":23,"type":"delta","data":{"content":" 1 | 2"}}
+
+data: {"seq":24,"type":"delta","data":{"content":" |\n"}}
+
+data: {"seq":25,"type":"assistant_done","data":{"messageId":2,"usage":{"prompt_tokens":10,"completion_tokens":20,"total_tokens":30},"finish":"stop","toolCalls":[]}}
+
+data: {"seq":26,"type":"title","data":{"title":"Тестовый чат"}}
+
+data: {"seq":27,"type":"run_end","data":{}}
+

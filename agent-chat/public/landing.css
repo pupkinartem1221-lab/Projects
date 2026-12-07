@@ -1,0 +1,29 @@
+:root { color-scheme: dark; }
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body {
+  display: grid; place-items: center; padding: 24px;
+  background: radial-gradient(1200px 700px at 50% -10%, #2b1d5c 0%, #0b0b14 55%, #07070b 100%);
+  color: #ecebf5; font: 16px/1.55 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+.card {
+  width: min(440px, 100%); padding: 40px 32px; text-align: center; border-radius: 28px;
+  background: rgba(255, 255, 255, 0.04); border: 1px solid rgba(255, 255, 255, 0.08);
+  box-shadow: 0 30px 80px rgba(0, 0, 0, 0.45);
+}
+h1 { margin: 18px 0 6px; font-size: 30px; letter-spacing: -0.02em;
+  background: linear-gradient(90deg, #a78bfa, #60a5fa 55%, #34d399); -webkit-background-clip: text; background-clip: text; color: transparent; }
+p { margin: 10px 0; color: #b9b7cc; }
+.ok { display: inline-flex; align-items: center; gap: 8px; color: #6ee7b7; font-weight: 600; }
+.ok b { width: 9px; height: 9px; border-radius: 50%; background: #34d399; box-shadow: 0 0 0 0 rgba(52, 211, 153, 0.6); animation: pulse 2s infinite; }
+.btn {
+  display: inline-block; margin-top: 18px; padding: 14px 26px; border-radius: 16px; font-weight: 700; color: #0b0b14; text-decoration: none;
+  background: linear-gradient(90deg, #a78bfa, #60a5fa);
+}
+.orb { position: relative; width: 84px; height: 84px; margin: 0 auto; }
+.orb i { position: absolute; inset: 22px; border-radius: 50%; background: radial-gradient(circle at 35% 30%, #fff, #a78bfa 40%, #4f46e5 75%); box-shadow: 0 0 40px #7c3aed; }
+.orb span { position: absolute; inset: 0; border-radius: 50%; border: 2px solid rgba(167, 139, 250, 0.45); animation: ring 2.6s ease-out infinite; }
+.orb span + span { animation-delay: 1.3s; }
+@keyframes ring { from { transform: scale(0.55); opacity: 1; } to { transform: scale(1.15); opacity: 0; } }
+@keyframes pulse { 70% { box-shadow: 0 0 0 10px rgba(52, 211, 153, 0); } 100% { box-shadow: 0 0 0 0 rgba(52, 211, 153, 0); } }
+@media (prefers-reduced-motion: reduce) { .orb span, .ok b { animation: none; } }

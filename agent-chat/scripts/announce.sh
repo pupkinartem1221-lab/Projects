@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
-# Сообщает адрес чата: файл для Telegram-бота, отчёт запуска (Summary), аннотация, Deployments.
+# Сообщает адрес сервера: файл для подписанной публикации (её читает приложение), отчёт запуска,
+# аннотация, Deployments (по ним приложение находит сервер при первом входе).
 set -uo pipefail
 URL="${1:?url}"
-# Текущий адрес для приложения: бот обновит кнопку Mini App в течение 20 секунд.
+# Текущий адрес: сервер в течение 20 секунд опубликует его с подписью для приложения.
 if [ -n "${PUBLIC_URL_FILE:-}" ]; then echo "$URL" > "$PUBLIC_URL_FILE"; fi
 [ "${2:-}" = "--file-only" ] && exit 0
 UNTIL=$(date -u -d "@${SHUTDOWN_AT:-$(date +%s)}" '+%H:%M UTC')
 {
-  echo "## Агент-чат запущен"
+  echo "## Сервер AI agent запущен"
   echo ""
   echo "**Адрес:** $URL"
   echo ""
@@ -31,6 +32,6 @@ if [ -n "${GITHUB_TOKEN:-}" ] && [ -n "${GITHUB_REPOSITORY:-}" ]; then
   fi
   # И как статус коммита: ссылка «Details» рядом с коммитом ведёт прямо в чат.
   curl -fsS -X POST "${H[@]}" "$API/statuses/${GITHUB_SHA}" \
-    -d "{\"state\":\"success\",\"context\":\"agent-chat\",\"target_url\":\"$URL\",\"description\":\"Чат работает до $UNTIL\"}" >/dev/null \
+    -d "{\"state\":\"success\",\"context\":\"agent-chat\",\"target_url\":\"$URL\",\"description\":\"Сервер работает до $UNTIL\"}" >/dev/null \
     || echo "Statuses: не удалось обновить"
 fi

@@ -1,0 +1,1 @@
+{"defaults":{"mode":"agent","model":"qwen/qwen3.8-27b","settings":{"temperature":null,"max_tokens":16000,"reasoning_effort":"default","system_prompt":"","network":true,"max_steps":60}},"base":{"temperature":null,"max_tokens":16000,"reasoning_effort":"default","system_prompt":"","network":true,"max_steps":60}}

@@ -1,11 +1,11 @@
 import express from 'express';
 import path from 'node:path';
 import { config, validateConfig } from './config.js';
-import { conversations, messages, memories, sessions, isId, closeDb, OWNER } from './store.js';
+import { conversations, messages, memories, sessions, isId, closeDb, OWNER, purgeForeignSessions } from './store.js';
 import * as sandbox from './sandbox.js';
 import { listModels } from './munito.js';
 import {
-  DEFAULT_SETTINGS, sanitizeSettings, startRun, stopRun, stopAllRuns, subscribe, activeRun, anyRunActive,
+  DEFAULT_SETTINGS, sanitizeSettings, startRun, stopRun, stopAllRuns, subscribe, activeRun, anyRunActive, setDraining,
 } from './agent.js';
 import {
   securityHeaders, sameOrigin, hostGuard, userOf, passwordMatches, setSessionCookie, clearSessionCookie,
@@ -14,14 +14,19 @@ import {
 import {
   MODEL_RE, MODES, defaults, saveDefaults, createConversation, buildUserContent, postMessage, regenerate, editAndResend, continueConversation, exportMarkdown,
 } from './actions.js';
-import * as telegram from './telegram.js';
 import { locatorInfo, startLocator, stopLocator } from './locator.js';
+
+const SERVER_VERSION = '2.0.0';
+const API_VERSION = 2;
 
 const problems = validateConfig();
 if (problems.length) {
   for (const p of problems) console.error(`[config] ${p}`);
   process.exit(1);
 }
+
+// Доступ только у владельца (вход по паролю). Сессии прежних гостевых пользователей недействительны.
+purgeForeignSessions();
 
 const app = express();
 app.disable('x-powered-by');
@@ -45,9 +50,11 @@ app.get('/vendor/:name', (req, res) => {
   return res.sendFile(f);
 });
 app.use('/static', express.static(pub, { index: false, maxAge: '1h', dotfiles: 'deny' }));
+// Основной клиент — Android-приложение «AI agent». Веб-интерфейс включается переменной WEB_UI=on,
+// иначе по адресу сервера открывается страница со ссылкой на приложение.
 app.get(['/', '/c/:id'], (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
-  res.sendFile(path.join(pub, 'index.html'));
+  res.sendFile(path.join(pub, config.webUi ? 'index.html' : 'landing.html'));
 });
 // Проверка живости доступна с любого адреса: по ней страница со старого адреса
 // убеждается, что новый сервер уже отвечает. Ничего, кроме ok, здесь не отдаём.
@@ -71,7 +78,7 @@ api.use(express.json({ limit: '40mb' }));
 
 const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 
-// Одноразовые ссылки (скачивание файлов в Telegram Mini App, где нет cookie):
+// Одноразовые ссылки для скачивания (веб-интерфейс при входе по токену):
 // GET-запрос с ?ticket=... к тому же пути, для которого билет выдан.
 api.use((req, res, next) => {
   if (req.method === 'GET' && typeof req.query.ticket === 'string') req.ticketUser = checkTicket(req.query.ticket, req.path);
@@ -84,23 +91,9 @@ api.get('/me', (req, res) => {
     authRequired: !!config.password,
     runMode: config.runMode,
     shutdownAt: config.shutdownAt || null,
-    telegram: telegram.enabled() ? { bot: telegram.botUsername() } : null,
+    server: { version: SERVER_VERSION, api: API_VERSION },
     locator: userOf(req) ? locatorInfo() : null,
   });
-});
-
-// Вход из Telegram Mini App: подпись initData проверяется ключом бота.
-api.post('/tg-auth', (req, res) => {
-  const wait = loginBlockedFor(req);
-  if (wait) return res.status(429).json({ error: `Слишком много попыток. Подождите ${Math.ceil(wait / 60)} мин.` });
-  const r = telegram.verifyInitData(req.body?.initData);
-  if (!r.ok) {
-    recordLoginFailure(req);
-    return res.status(401).json({ error: r.error });
-  }
-  recordLoginSuccess(req);
-  const token = sessions.create(`telegram:${r.user.id}`, r.userId);
-  return res.json({ ok: true, token, user: { id: r.user.id, name: r.user.first_name || '' } });
 });
 
 api.post('/login', (req, res) => {
@@ -114,7 +107,7 @@ api.post('/login', (req, res) => {
   recordLoginSuccess(req);
   const token = sessions.create(req.headers['user-agent'], OWNER);
   setSessionCookie(req, res, token);
-  // Mini App во фрейме Telegram Web не получает cookie — ему нужен токен в ответе.
+  // Приложение хранит токен у себя и отправляет его в заголовке Authorization.
   return res.json(req.headers['x-token-mode'] === '1' ? { ok: true, token } : { ok: true });
 });
 
@@ -351,46 +344,6 @@ api.get('/conversations/:id/archive', wrap(async (req, res) => {
   stream.pipe(res);
 }));
 
-// В Telegram Mini App файлы присылает бот в чат: так нигде не показывается адрес сервера.
-const TG_MAX = 49 * 1024 * 1024; // предел Bot API для отправки файлов
-api.post('/conversations/:id/tg-send', wrap(async (req, res) => {
-  const c = conv(req, res);
-  if (!c) return;
-  const t = bearerToken(req);
-  const m = /^telegram:(\d{1,20})$/.exec((t && sessions.agentOf(t)) || '');
-  if (!m || !telegram.enabled()) return res.status(400).json({ error: 'Доступно только в Telegram' });
-  if (telegram.userIdFor(m[1]) !== req.user) return res.status(403).json({ error: 'Нет доступа' });
-  const kind = req.body?.kind;
-  let buf;
-  let name;
-  if (kind === 'file') {
-    const r = await sandbox.readFileBytes(c.id, String(req.body.path || ''), { maxBytes: TG_MAX, restrictToWorkspace: true, network: netOf(c) });
-    if (r.truncated) return res.status(413).json({ error: 'Файл больше 49 МБ — Telegram не позволит его отправить' });
-    buf = r.data;
-    name = path.posix.basename(r.path) || 'file';
-  } else if (kind === 'archive') {
-    const p = sandbox.resolveContainerPath(String(req.body.path || '/workspace'), { restrictToWorkspace: true });
-    const stream = await sandbox.archiveStream(c.id, p, { network: netOf(c) });
-    const chunks = [];
-    let size = 0;
-    for await (const ch of stream) {
-      size += ch.length;
-      if (size > TG_MAX) { stream.destroy(); return res.status(413).json({ error: 'Архив больше 49 МБ — Telegram не позволит его отправить' }); }
-      chunks.push(ch);
-    }
-    buf = Buffer.concat(chunks);
-    name = `${p === '/workspace' ? 'workspace' : path.posix.basename(p)}.tar.gz`;
-  } else if (kind === 'export') {
-    const e = exportMarkdown(c);
-    buf = Buffer.from(e.text, 'utf8');
-    name = e.name;
-  } else {
-    return res.status(400).json({ error: 'Неизвестный тип' });
-  }
-  await telegram.sendDocumentTo(m[1], buf, name, c.title);
-  return res.json({ ok: true });
-}));
-
 api.put('/conversations/:id/upload', express.raw({ type: () => true, limit: '100mb' }), wrap(async (req, res) => {
   const c = conv(req, res);
   if (!c) return;
@@ -452,8 +405,6 @@ const server = app.listen(config.port, config.host, async () => {
     sandbox.removeOrphans(new Set(conversations.allIds())).catch(() => {});
     sandbox.ensureImage((m) => console.log(`[sandbox] ${m}`)).catch((e) => console.error('[sandbox] образ:', e.message));
   }
-  if (telegram.enabled()) telegram.start().catch((e) => console.error('[telegram] бот не запустился:', String(e.message).slice(0, 120)));
-  else if (config.telegram.tokenRaw) console.error('[telegram] бот не запустился: TELEGRAM_BOT_TOKEN не похож на токен бота (вида 123456789:AA...)');
   startLocator();
 });
 server.requestTimeout = 0; // SSE и большие загрузки
@@ -471,28 +422,26 @@ async function shutdown(sig) {
   if (shuttingDown) return;
   shuttingDown = true;
   console.log(`[agent-chat] ${sig}: сохраняю состояние и выключаюсь…`);
-  telegram.stop();
   stopLocator();
   stopAllRuns();
   server.close();
   for (let i = 0; i < 40 && anyRunActive(); i++) await new Promise((r) => setTimeout(r, 250));
-  await new Promise((r) => setTimeout(r, 1500)); // бот успевает дописать последние ответы
+  await new Promise((r) => setTimeout(r, 1500)); // клиенты успевают получить последние события
   await sandbox.stopAll().catch(() => {});
   closeDb();
   process.exit(0);
 }
 process.on('SIGTERM', () => shutdown('SIGTERM'));
 
-// Тихий перезапуск (SIGUSR2): бот перестаёт брать новые сообщения (они ждут в Telegram
-// и достанутся следующему запуску), текущие задачи доделываются, затем обычное выключение.
-// Ждём не дольше DRAIN_MAX_SEC; что не успело — сохраняется как прерванное.
+// Тихий перезапуск (SIGUSR2): текущие задачи доделываются (не дольше DRAIN_MAX_SEC),
+// новые не принимаются, затем обычное выключение.
 let draining = false;
 process.on('SIGUSR2', async () => {
   if (draining || shuttingDown) return;
   draining = true;
+  setDraining();
   const max = Math.min(1800, Math.max(0, Number(process.env.DRAIN_MAX_SEC) || 300)) * 1000;
   console.log('[agent-chat] тихий перезапуск: доделываю текущие задачи');
-  telegram.pausePolling();
   const t0 = Date.now();
   while (anyRunActive() && Date.now() - t0 < max) await new Promise((r) => setTimeout(r, 1000));
   shutdown('SIGUSR2');

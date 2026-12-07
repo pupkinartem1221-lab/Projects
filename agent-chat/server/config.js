@@ -56,26 +56,9 @@ export const config = {
     contextTokens: int('CONTEXT_TOKENS', 180000, 8000, 1000000),
   },
 
-  telegram: {
-    // Токен вида 123456789:AA...; кавычки, пробелы и «TELEGRAM_BOT_TOKEN=» при копировании отбрасываются.
-    // Пробелы, переносы строк и невидимые символы внутри (частая беда при копировании с телефона) убираются.
-    token: (/\d{5,15}:[A-Za-z0-9_-]{30,50}/.exec((process.env.TELEGRAM_BOT_TOKEN || '').replace(/[\s\u200b-\u200d\ufeff\u2060]+/g, '')) || [''])[0],
-    tokenRaw: !!(process.env.TELEGRAM_BOT_TOKEN || '').trim(),
-    // Telegram-аккаунт владельца: видит те же чаты, что и вход по паролю.
-    ownerId: /^\d{1,20}$/.test((process.env.TELEGRAM_CHAT_ID || '').trim()) ? process.env.TELEGRAM_CHAT_ID.trim() : '',
-    // Другие пользователи с отдельными учётными записями: id через запятую.
-    allowed: (process.env.TELEGRAM_ALLOWED_USERS || '')
-      .split(',').map((s) => s.trim()).filter((s) => /^\d{1,20}$/.test(s)),
-    // Открытый доступ: любой пользователь Telegram получает свою отдельную учётную запись без пароля и приглашения.
-    open: bool('TELEGRAM_OPEN_ACCESS', false),
-    apiBase: (process.env.TELEGRAM_API_BASE || 'https://api.telegram.org').replace(/\/+$/, ''),
-  },
-  // Лимиты для пользователей, кроме владельца (защита ключа и сервера при открытом доступе).
-  limits: {
-    guestRunsTotal: int('GUEST_RUNS_TOTAL', 4, 1, 100), // одновременных задач у всех пользователей вместе
-    dailyRequests: int('USER_DAILY_LIMIT', 100, 1, 100000), // запросов к модели в сутки на пользователя
-  },
-  // Публичный адрес чата (для Mini App). Файл читается заново, если адрес меняется на лету.
+  // Веб-интерфейс (основной клиент — Android-приложение). WEB_UI=on — включить.
+  webUi: bool('WEB_UI', false),
+  // Публичный адрес сервера (публикуется для автоматического перехода). Файл читается заново, если адрес меняется.
   publicUrl: (process.env.PUBLIC_URL || '').trim().replace(/\/+$/, ''),
   publicUrlFile: process.env.PUBLIC_URL_FILE || '',
 

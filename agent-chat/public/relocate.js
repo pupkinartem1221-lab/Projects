@@ -74,7 +74,7 @@
     if (text) e.textContent = text;
     return e;
   }
-  function overlay(show, { onRetry, telegram } = {}) {
+  function overlay(show, { onRetry } = {}) {
     if (!show) {
       ov?.remove(); ov = null; clearInterval(clock);
       return;
@@ -89,7 +89,7 @@
     const hasLoc = !!loadLoc();
     const text = el('p', '', hasLoc
       ? 'Обычно это занимает 3–5 минут. Страница сама перейдёт на новый адрес, вход и чаты сохранятся.'
-      : (telegram ? 'Закройте приложение и откройте его снова кнопкой в боте.' : 'Откройте приложение заново из Telegram-бота.'));
+      : 'Откройте ссылку на чат заново или подождите — сервер скоро вернётся.');
     const status = el('div', 'reloc-status');
     const dot = el('span', 'reloc-dot');
     const st = el('span', '', 'Ищу новый адрес');
@@ -99,11 +99,6 @@
     if (onRetry) {
       const b = el('button', 'reloc-btn', 'Проверить сейчас');
       b.onclick = () => onRetry();
-      btns.append(b);
-    }
-    if (telegram) {
-      const b = el('button', 'reloc-btn ghost', 'Перезапустить приложение');
-      b.onclick = () => { try { window.Telegram?.WebApp?.close(); } catch { /* ignore */ } };
       btns.append(b);
     }
     card.append(orb, title, text, status, btns);
@@ -122,7 +117,7 @@
    * onBack вызывается, если ожил текущий адрес.
    */
   let loop = null;
-  function watch({ onBack, telegram } = {}) {
+  function watch({ onBack } = {}) {
     if (loop) return;
     const check = async () => {
       setStatus('Проверяю связь');
@@ -134,7 +129,7 @@
       } catch { /* канал недоступен — попробуем позже */ }
       setStatus('Жду новый сервер');
     };
-    overlay(true, { onRetry: check, telegram });
+    overlay(true, { onRetry: check });
     check();
     loop = setInterval(check, 10000);
   }
@@ -147,16 +142,9 @@
 
   // Офлайн-страница service worker запускает поиск сразу.
   if (document.documentElement.dataset.page === 'relocate') {
-    const telegram = !!sessionStorage.getItem('ac_tghash');
     // Сервер ожил: на «настоящем» адресе страницы перезагружаем её, саму офлайн-страницу меняем на приложение.
     const back = () => (location.pathname.startsWith('/static/') ? location.replace('/') : location.reload());
-    const start = () => watch({ onBack: back, telegram });
-    if (telegram) {
-      const s = document.createElement('script');
-      s.src = 'https://telegram.org/js/telegram-web-app.js';
-      s.onload = () => { try { window.Telegram?.WebApp?.ready(); window.Telegram?.WebApp?.expand(); } catch { /* ignore */ } };
-      document.head.append(s);
-    }
+    const start = () => watch({ onBack: back });
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start); else start();
   }
 })();
